@@ -14,6 +14,9 @@ pub fn isolate() {
     ENV.call_once(|| unsafe {
         std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // Requests to the stand-in server must not go through a proxy.
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
     });
 }
 
