@@ -10,9 +10,10 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::dialogs::{self, Dialog};
+use super::gitea::{bases, open_new_pull};
 use super::theme::{ghost, icon, palette};
 use super::window::{MainWindow, short};
-use crate::app::{AppState, Selection, Snapshot};
+use crate::app::{Access, AppState, Selection, Snapshot};
 use crate::git::{Track, actions};
 
 #[derive(Clone, Debug)]
@@ -24,6 +25,9 @@ pub(super) enum Act {
     /// Remote, then tag.
     PushTag(String, String),
     Open(Dialog),
+    OpenUrl(String),
+    /// A pull request from this branch.
+    NewPull(Selection),
 }
 
 #[derive(Clone, Debug)]
@@ -97,12 +101,53 @@ pub(super) fn items(state: &AppState, selection: &Selection) -> Vec<Vec<Item>> {
             ),
         ]],
     };
+    // After what is done with branches here, before renaming and deleting.
+    if let Some(item) = pull_item(state, snapshot, selection) {
+        groups.insert(groups.len() - 1, vec![item]);
+    }
     if state.busy.is_some() {
         for item in groups.iter_mut().flatten() {
             item.blocked = Some("Another change is still running");
         }
     }
     groups
+}
+
+fn pull_item(state: &AppState, snapshot: &Snapshot, selection: &Selection) -> Option<Item> {
+    let gitea = state.gitea.as_ref()?;
+    let on_server = match selection {
+        Selection::Branch(name) => gitea.head(snapshot, name).is_some(),
+        Selection::Remote(remote, _) => *remote == gitea.remote,
+        _ => false,
+    };
+    if !on_server {
+        return None;
+    }
+    let id = "do:pull-request";
+    let item = match gitea.pulls_from(snapshot, selection).first() {
+        Some(pull) => Item::new(
+            id,
+            IconName::ExternalLink,
+            format!("Open pull request {}", pull.number),
+            Act::OpenUrl(pull.url.clone()),
+        )
+        .blocked_when(pull.url.is_empty(), "Gitea gave no address for it"),
+        None => Item::new(
+            id,
+            IconName::GitPullRequest,
+            "New pull request…",
+            Act::NewPull(selection.clone()),
+        )
+        .blocked_when(
+            !matches!(state.gitea_access(), Access::Ready(_)),
+            "Gitea isn't connected",
+        )
+        .blocked_when(
+            bases(state, snapshot, selection).is_empty(),
+            "There is no other branch on the server",
+        ),
+    };
+    Some(item.key("P"))
 }
 
 const NO_BRANCH: &str = "Switch to a branch first";
@@ -340,6 +385,8 @@ impl MainWindow {
                 );
             }),
             Act::Open(dialog) => dialogs::open(dialog, state, window, cx),
+            Act::OpenUrl(url) => cx.open_url(&url),
+            Act::NewPull(selection) => open_new_pull(selection, state, window, cx),
         }
     }
 

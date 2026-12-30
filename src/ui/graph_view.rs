@@ -10,6 +10,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::gitea::{checks_icon, checks_text};
 use super::theme::{MONO, Palette, age, icon, now, palette};
 use super::window::{MainWindow, short};
 use crate::app::{Label, Selection, Snapshot};
@@ -24,6 +25,7 @@ const LABELS: usize = 3;
 struct Columns {
     graph: Pixels,
     author: bool,
+    checks: bool,
 }
 
 impl MainWindow {
@@ -35,6 +37,7 @@ impl MainWindow {
             graph: graph_width(&snapshot),
             // The details panel shows the author too.
             author: window.viewport_size().width >= px(1200.),
+            checks: self.state.read(cx).gitea.is_some(),
         };
         let head = |text: &'static str| {
             div()
@@ -54,6 +57,16 @@ impl MainWindow {
             .child(head("Graph").w(column.graph).pl(px(6.)))
             .child(head("Description").flex_1())
             .when(column.author, |row| row.child(head("Author").w(px(120.))))
+            .when(column.checks, |row| {
+                row.child(
+                    head("CI")
+                        .id("ci-column")
+                        .role(Role::ColumnHeader)
+                        .aria_label("CI")
+                        .test_support()
+                        .w(px(20.)),
+                )
+            })
             .child(head("Commit").w(px(64.)))
             .child(head("Age").w(px(36.)).text_right());
 
@@ -94,6 +107,8 @@ impl MainWindow {
                                 });
                             }
                             let now = now();
+                            let commits = &shown.log.commits[range.clone()];
+                            this.want_checks(commits.iter().map(|it| it.sha.as_str()), cx);
                             range
                                 .map(|row| {
                                     this.commit_row(
@@ -142,6 +157,12 @@ impl MainWindow {
             name += ", ";
             name += label.text();
         }
+        let gitea = self.state.read(cx).gitea.as_ref();
+        let checks = gitea.and_then(|gitea| gitea.checks(&commit.sha));
+        if let Some(checks) = checks {
+            name += ", ";
+            name += checks_text(checks);
+        }
         let sha = commit.sha.clone();
         let menu = self.menu_for(Selection::Commit(sha.clone()), cx);
         let cell = || div().flex_none().text_color(palette.muted).truncate();
@@ -187,6 +208,10 @@ impl MainWindow {
             )
             .when(column.author, |row| {
                 row.child(cell().w(px(120.)).child(commit.author.clone()))
+            })
+            .when(column.checks, |row| {
+                let mark = checks.map(|checks| checks_icon(checks, cx));
+                row.child(cell().w(px(20.)).children(mark))
             })
             .child(
                 cell()

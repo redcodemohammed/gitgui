@@ -19,15 +19,22 @@ pub struct Ui {
 
 impl Ui {
     pub fn empty(cx: &mut TestAppContext) -> Ui {
+        Ui::with_state(cx, TempDir::new().unwrap(), AppState::new)
+    }
+
+    pub fn with_state(
+        cx: &mut TestAppContext,
+        config: TempDir,
+        state: impl FnOnce(PathBuf) -> AppState,
+    ) -> Ui {
         common::isolate();
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
-        let config = TempDir::new().unwrap();
         let file = config.path().join("settings.json");
-        let state = cx.update(|cx| cx.new(|_| AppState::new(file)));
+        let state = cx.update(|cx| cx.new(|_| state(file)));
         let shown = state.clone();
         let handle = cx.open_window(size(px(1440.), px(860.)), |window, cx| {
             let view = cx.new(|cx| MainWindow::new(shown, window, cx));
@@ -55,6 +62,23 @@ impl Ui {
     pub fn settle(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
         self.with(cx, |_, _| ());
+    }
+
+    /// Waits for something that takes real time, such as a server's answer.
+    pub fn wait_for(
+        &self,
+        cx: &mut TestAppContext,
+        what: &str,
+        mut ready: impl FnMut(&Ui, &mut TestAppContext) -> bool,
+    ) {
+        for _ in 0..1000 {
+            self.settle(cx);
+            if ready(self, cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("waited too long until {what}");
     }
 
     pub fn with<R>(

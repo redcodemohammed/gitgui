@@ -9,10 +9,12 @@ use jiff::tz::TimeZone;
 
 use super::actions::Act;
 use super::dialogs::Dialog;
+use super::gitea::checks_icon;
 use super::theme::{MONO, date, now, palette};
 use super::window::{MainWindow, short};
 use crate::app::{Selection, Snapshot};
 use crate::git::{Commit, Track};
+use crate::gitea::Checks;
 
 impl MainWindow {
     pub(super) fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -48,6 +50,9 @@ impl MainWindow {
             }
             Some(Selection::Commit(_)) | None => {}
         }
+        if let Some(selection) = &selection {
+            content.extend(self.pull_details(&snapshot, selection, cx));
+        }
         v_flex()
             .id("details")
             .flex_none()
@@ -59,7 +64,7 @@ impl MainWindow {
             .overflow_y_scrollbar()
     }
 
-    fn part(&self, cx: &App) -> Div {
+    pub(super) fn part(&self, cx: &App) -> Div {
         v_flex()
             .p(px(12.))
             .gap(px(8.))
@@ -99,6 +104,8 @@ impl MainWindow {
             subject,
             ..
         } = commit;
+        let gitea = self.state.read(cx).gitea.as_ref();
+        let checks = gitea.and_then(|gitea| gitea.checks(sha));
         self.part(cx)
             .child(
                 div()
@@ -128,7 +135,19 @@ impl MainWindow {
                         "Date",
                         div().child(date(*time, now(), &TimeZone::system())),
                         cx,
-                    )),
+                    ))
+                    .children(checks.map(|checks| {
+                        let text = match checks {
+                            Checks::Passed => "Passed",
+                            Checks::Failed => "Failed",
+                            Checks::Running => "Running",
+                        };
+                        let mark = h_flex()
+                            .gap(px(5.))
+                            .child(checks_icon(checks, cx))
+                            .child(text);
+                        fact("Checks", mark, cx)
+                    })),
             )
             .child(self.commit_buttons(sha, cx))
     }
@@ -205,7 +224,7 @@ fn mono(text: &str) -> Div {
         .child(text.to_string())
 }
 
-fn fact(name: &str, value: impl IntoElement, cx: &App) -> Div {
+pub(super) fn fact(name: &str, value: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .min_h(px(24.))
         .gap(px(8.))

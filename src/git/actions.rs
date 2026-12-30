@@ -139,6 +139,12 @@ pub fn publish(git: &Git, remote: &str, branch: &str) -> Done {
     git.write(&["push", "-u", remote, &format!("{branch}:{branch}")])
 }
 
+/// Pushes a branch that follows another one.
+pub fn push_branch(git: &Git, remote: &str, branch: &str) -> Done {
+    let branch = format!("refs/heads/{branch}");
+    git.write(&["push", remote, &format!("{branch}:{branch}")])
+}
+
 pub fn delete_remote_branch(git: &Git, remote: &str, name: &str) -> Done {
     git.write(&["push", remote, "--delete", &format!("refs/heads/{name}")])
 }

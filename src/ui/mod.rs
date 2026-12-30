@@ -3,6 +3,7 @@
 mod actions;
 mod command_panel;
 pub mod dialogs;
+mod gitea;
 mod graph_view;
 mod inspector;
 mod resolver;

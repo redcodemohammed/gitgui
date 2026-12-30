@@ -1,5 +1,7 @@
 //! What the app knows, and how it gets it without blocking the window.
 
+mod gitea;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,9 +16,12 @@ use crate::git::{
     Commit, Git, GitError, Head, Log, PAGE, Refs, Status, Stopper, ahead_behind, merged_into,
     read_log, read_refs, read_status,
 };
+use crate::gitea::{Keyring, TokenStore};
 use crate::graph::{self, Layout};
 use crate::settings::Settings;
 use crate::transcript::Transcript;
+
+pub use gitea::{Access, GiteaState, Head as PullHead, OnServer, Publish};
 
 /// Everything read from a repository at one moment.
 #[derive(Debug)]
@@ -38,6 +43,10 @@ pub struct Snapshot {
     pub fetched: Option<SystemTime>,
     /// Where new branches and tags are pushed. `None` when it isn't clear.
     pub publish_to: Option<String>,
+    /// The Gitea server that was connected when this was read.
+    pub server: Option<String>,
+    /// The repository there, if this is one of its.
+    pub on_server: Option<OnServer>,
 }
 
 /// A file to fix before a merge or the like can go on.
@@ -71,7 +80,7 @@ impl Label {
 }
 
 impl Snapshot {
-    pub fn read(git: &Git, count: usize) -> Result<Snapshot, GitError> {
+    pub fn read(git: &Git, count: usize, server: Option<String>) -> Result<Snapshot, GitError> {
         let refs = read_refs(git)?;
         let status = read_status(git)?;
         let log = read_log(git, count)?;
@@ -94,8 +103,19 @@ impl Snapshot {
             None => Vec::new(),
         };
         let staged = || git.read(&["diff", "--cached", "--name-only"]);
+        let publish_to = publish_remote(git, current)?;
+        let on_server = match &server {
+            Some(server) => {
+                let remotes = git.read_text(&["remote", "-v"])?;
+                let to = publish_to.as_deref();
+                gitea::on_server(server, &remotes, to, &log.commits, &refs)
+            }
+            None => None,
+        };
         Ok(Snapshot {
-            publish_to: publish_remote(git, current)?,
+            publish_to,
+            server,
+            on_server,
             nothing_to_commit: operation.is_some() && conflicts.is_empty() && staged()?.is_empty(),
             operation,
             conflicts,
@@ -214,6 +234,8 @@ pub enum Question {
     },
     /// A typed command can destroy work, for this reason.
     RunCommand { args: Vec<String>, reason: String },
+    /// There is no token for the Gitea server.
+    ConnectGitea,
 }
 
 impl EventEmitter<Question> for AppState {}
@@ -245,6 +267,13 @@ pub struct AppState {
     pub settings: Settings,
     /// What the command panel shows.
     pub transcript: Transcript,
+    /// Set when the open repository is on the connected Gitea server.
+    pub gitea: Option<GiteaState>,
+    access: Access,
+    store: Arc<dyn TokenStore>,
+    /// Goes up with every refresh, so late answers can be told apart.
+    gitea_round: u64,
+    reading_checks: usize,
     /// The typed command that is running.
     command: Option<Arc<Mutex<Pipe>>>,
     settings_file: PathBuf,
@@ -257,6 +286,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(settings_file: PathBuf) -> AppState {
+        AppState::with_store(settings_file, Keyring)
+    }
+
+    pub fn with_store(settings_file: PathBuf, store: impl TokenStore + 'static) -> AppState {
         AppState {
             git: None,
             snapshot: None,
@@ -266,6 +299,11 @@ impl AppState {
             error: None,
             settings: Settings::load(&settings_file),
             transcript: Transcript::default(),
+            gitea: None,
+            access: Access::default(),
+            store: Arc::new(store),
+            gitea_round: 0,
+            reading_checks: 0,
             command: None,
             settings_file,
             count: PAGE,
@@ -281,9 +319,10 @@ impl AppState {
         self.generation += 1;
         let generation = self.generation;
         let folder = path.clone();
+        let server = self.settings.gitea.clone();
         let read = cx.background_spawn(async move {
             let git = Git::open(&folder)?;
-            let snapshot = Snapshot::read(&git, PAGE)?;
+            let snapshot = Snapshot::read(&git, PAGE, server)?;
             Ok::<_, GitError>((git, snapshot))
         });
         cx.spawn(async move |this, cx| {
@@ -301,6 +340,7 @@ impl AppState {
                         this.selection = None;
                         this.error = None;
                         this.show(snapshot, cx);
+                        this.refresh_gitea(cx);
                     }
                     Err(error) => {
                         let known = this.settings.recent.contains(&path);
@@ -324,13 +364,18 @@ impl AppState {
         };
         self.generation += 1;
         let (generation, count) = (self.generation, self.count);
-        let read = cx.background_spawn(async move { Snapshot::read(&git, count) });
+        let server = self.settings.gitea.clone();
+        let read = cx.background_spawn(async move { Snapshot::read(&git, count, server) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    this.loading_more = false;
-                    this.show_result(result, cx);
+                if this.generation != generation {
+                    return;
+                }
+                let only_more = std::mem::take(&mut this.loading_more);
+                this.show_result(result, cx);
+                if !only_more {
+                    this.refresh_gitea(cx);
                 }
             })
             .ok();
@@ -375,10 +420,10 @@ impl AppState {
         // A read that started before the change would show the old state.
         self.generation += 1;
         self.loading_more = false;
-        let count = self.count;
+        let (count, server) = (self.count, self.settings.gitea.clone());
         let run = cx.background_spawn(async move {
             let result = job(&git);
-            (result, Snapshot::read(&git, count))
+            (result, Snapshot::read(&git, count, server))
         });
         cx.spawn(async move |this, cx| {
             let (result, snapshot) = run.await;
@@ -386,6 +431,7 @@ impl AppState {
                 this.busy = None;
                 let before = this.snapshot.clone();
                 this.show_result(snapshot, cx);
+                this.refresh_gitea(cx);
                 let result = match result {
                     Ok(value) => Some(value),
                     // The resolver opens by itself and says what to do.
@@ -618,8 +664,13 @@ impl AppState {
                 Head::Unborn(_) => None,
             };
         }
+        // They connected or disconnected while this was being read.
+        let outdated = snapshot.server != self.settings.gitea;
         self.snapshot = Some(Arc::new(snapshot));
         self.compare(cx);
+        if outdated {
+            self.refresh(cx);
+        }
     }
 
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {

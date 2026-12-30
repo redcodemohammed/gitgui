@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use super::actions::Act;
 use super::dialogs::Dialog;
+use super::gitea::pull_mark;
 use super::theme::{ITEM, age, icon, now, palette};
 use super::window::MainWindow;
 use crate::app::{Selection, Snapshot};
@@ -201,7 +202,14 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = palette(cx);
-        let selected = self.state.read(cx).selection.as_ref() == Some(&target);
+        let state = self.state.read(cx);
+        let selected = state.selection.as_ref() == Some(&target);
+        let snapshot = state.snapshot.as_deref();
+        let pull = snapshot.and_then(|now| pull_mark(state, now, &target));
+        let label = match &pull {
+            Some(pull) => format!("{label}, {}", pull.text()),
+            None => label,
+        };
         let menu = self.menu_for(target.clone(), cx);
         h_flex()
             .id(SharedString::from(id))
@@ -218,6 +226,7 @@ impl MainWindow {
             .when(!selected, |row| row.hover(|row| row.bg(palette.raised)))
             .child(icon(name, color))
             .child(div().flex_1().min_w_0().truncate().child(text.to_string()))
+            .children(pull.map(|pull| pull.draw(cx)))
             .child(
                 div()
                     .flex_none()

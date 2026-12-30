@@ -5,6 +5,7 @@ edition = "2024"
 description = "A simple native Git GUI for Linux"
 
 [dependencies]
+async-channel = "2"
 async-io = "2"
 dirs = "6"
 gpui-kit = "1.2"

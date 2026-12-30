@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::command_panel::{self, CommandPanel};
 use super::dialogs::{self, Dialog};
+use super::gitea::open_connection;
 use super::resolver::Resolver;
 use super::theme::{self, icon, palette};
 use crate::app::{AppState, Question, Selection, Snapshot};
@@ -36,11 +37,12 @@ actions!(
 #[action(namespace = gitgui, no_json)]
 pub struct Shortcut(&'static str);
 
-const SHORTCUTS: [(&str, &str); 7] = [
+const SHORTCUTS: [(&str, &str); 8] = [
     ("enter", "↵"),
     ("n", "N"),
     ("m", "M"),
     ("r", "R"),
+    ("p", "P"),
     ("f2", "F2"),
     ("u", "U"),
     ("delete", "Del"),
@@ -95,6 +97,9 @@ impl MainWindow {
             }),
             cx.subscribe_in(&state, window, |this, _, question, window, cx| {
                 let dialog = match question.clone() {
+                    Question::ConnectGitea => {
+                        return open_connection(this.state.clone(), window, cx);
+                    }
                     Question::DeleteBranch { name, commits } => Dialog::DeleteBranch {
                         branch: name,
                         commits,
@@ -243,6 +248,10 @@ impl MainWindow {
         let state = self.state.read(cx);
         let open = state.git.as_ref().map(|git| git.root().to_path_buf());
         let recent: Vec<PathBuf> = state.settings.recent.clone();
+        let connection = match state.settings.gitea {
+            Some(_) => "Gitea connection…",
+            None => "Connect to Gitea…",
+        };
         move |mut menu, _, _| {
             if !recent.is_empty() {
                 menu = menu.label("Recent");
@@ -258,14 +267,24 @@ impl MainWindow {
                         }),
                 );
             }
-            let this = this.clone();
-            menu.when(!recent.is_empty(), |menu| menu.separator()).item(
-                PopupMenuItem::new("Open folder…")
-                    .icon(IconName::FolderOpen)
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.open_folder(window, cx))
-                    }),
-            )
+            let (this, connect) = (this.clone(), this.clone());
+            menu.when(!recent.is_empty(), |menu| menu.separator())
+                .item(
+                    PopupMenuItem::new("Open folder…")
+                        .icon(IconName::FolderOpen)
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.open_folder(window, cx))
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(connection)
+                        .icon(IconName::Link)
+                        .on_click(move |_, window, cx| {
+                            let state = connect.read(cx).state.clone();
+                            open_connection(state, window, cx);
+                        }),
+                )
         }
     }
 
@@ -481,6 +500,7 @@ impl MainWindow {
                     _ => format!("Fetched {} ago", theme::age(since)),
                 })
             }))
+            .children(self.gitea_status(cx))
             .children(busy.map(|label| {
                 h_flex()
                     .id("busy")

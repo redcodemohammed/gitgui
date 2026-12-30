@@ -137,11 +137,34 @@ pub fn confirm(
     });
 }
 
-fn cancel_button() -> Button {
+pub(super) fn cancel_button() -> Button {
     Button::new("cancel")
         .small()
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx))
+}
+
+pub(super) fn field(label: &'static str, input: AnyElement, cx: &App) -> Div {
+    v_flex()
+        .gap(px(5.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_medium()
+                .text_color(palette(cx).muted)
+                .child(label),
+        )
+        .child(input)
+}
+
+/// Text that screen readers find by itself.
+pub(super) fn labelled(id: &'static str, text: String) -> impl IntoElement + Styled + use<> {
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .test_support()
+        .child(text)
 }
 
 /// Something a list offers.
@@ -577,7 +600,7 @@ impl ActionDialog {
     }
 }
 
-fn commits(count: u32) -> String {
+pub(super) fn commits(count: u32) -> String {
     match count {
         1 => "1 commit".into(),
         count => format!("{count} commits"),
@@ -649,18 +672,6 @@ fn choices(dialog: &Dialog, snapshot: &Snapshot) -> (Vec<Choice>, usize) {
 impl Render for ActionDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        let field = |label: &'static str, input: AnyElement| {
-            v_flex()
-                .gap(px(5.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_medium()
-                        .text_color(palette.muted)
-                        .child(label),
-                )
-                .child(input)
-        };
         let list_label = match self.dialog {
             Dialog::NewBranch { .. } => Some("Start from"),
             Dialog::NewTag { .. } => Some("At commit"),
@@ -674,14 +685,6 @@ impl Render for ActionDialog {
             matches!(self.dialog, Dialog::NewBranch { .. }),
             matches!(self.dialog, Dialog::NewTag { .. }),
         );
-        let labelled = |id: &'static str, text: String| {
-            div()
-                .id(id)
-                .role(Role::Label)
-                .aria_label(text.clone())
-                .test_support()
-                .child(text)
-        };
         let lost = match &self.dialog {
             Dialog::DeleteBranch { commits, .. } => commits.as_slice(),
             _ => &[],
@@ -701,6 +704,7 @@ impl Render for ActionDialog {
                             .small()
                             .aria_label("Name")
                             .into_any_element(),
+                        cx,
                     )
                     .when_some(
                         match self.check {
@@ -723,6 +727,7 @@ impl Render for ActionDialog {
                         .small()
                         .accessibility_label(label)
                         .into_any_element(),
+                    cx,
                 ))
             })
             .when(new_tag, |view| {
@@ -733,6 +738,7 @@ impl Render for ActionDialog {
                         .small()
                         .aria_label("Message")
                         .into_any_element(),
+                    cx,
                 ))
             })
             .when(new_branch, |view| {

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use oo7::dbus;
+use oo7::dbus::{Error, Item, Service, ServiceError};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
@@ -44,6 +44,8 @@ impl fmt::Display for StoreError {
 
 /// These wait, for as long as the keyring asks for its password.
 pub trait TokenStore: Send + Sync {
+    /// Whether there is a place to keep tokens. Never asks for a password.
+    fn available(&self) -> bool;
     fn load(&self, server: &str) -> Result<Option<Token>, StoreError>;
     fn save(&self, server: &str, token: &Token) -> Result<(), StoreError>;
     fn delete(&self, server: &str) -> Result<(), StoreError>;
@@ -56,54 +58,69 @@ fn labels(server: &str) -> [(&'static str, &str); 2] {
     [("app", "gitgui"), ("server", server)]
 }
 
-async fn unlocked() -> Result<oo7::Keyring, StoreError> {
-    let keyring = oo7::Keyring::host()
-        .await
-        .map_err(|_| StoreError::Unavailable)?;
-    keyring.unlock().await.map_err(explain)?;
-    Ok(keyring)
+async fn service() -> Result<Service, StoreError> {
+    Service::new().await.map_err(|_| StoreError::Unavailable)
 }
 
-fn explain(error: oo7::Error) -> StoreError {
-    use dbus::{Error, ServiceError};
+/// The tokens saved for a server. Looking for one never sets up a keyring,
+/// and only asks for its password if there is something to read.
+async fn saved(server: &str) -> Result<Vec<Item>, StoreError> {
+    let alias = Service::DEFAULT_COLLECTION;
+    let keyring = service().await?.with_alias(alias).await.map_err(explain)?;
+    let Some(keyring) = keyring else {
+        return Ok(Vec::new());
+    };
+    let items = keyring.search_items(&labels(server)).await;
+    let items = items.map_err(explain)?;
+    if !items.is_empty() {
+        keyring.unlock(None).await.map_err(explain)?;
+    }
+    Ok(items)
+}
+
+fn explain(error: Error) -> StoreError {
     match error {
-        oo7::Error::DBus(Error::Dismissed | Error::Service(ServiceError::IsLocked(_))) => {
-            StoreError::Locked
-        }
+        Error::Dismissed | Error::Service(ServiceError::IsLocked(_)) => StoreError::Locked,
         other => StoreError::Failed(other.to_string()),
     }
 }
 
 impl TokenStore for Keyring {
+    fn available(&self) -> bool {
+        async_io::block_on(service()).is_ok()
+    }
+
     fn load(&self, server: &str) -> Result<Option<Token>, StoreError> {
         async_io::block_on(async {
-            let keyring = unlocked().await?;
-            let items = keyring.search_items(&labels(server)).await;
-            let Some(item) = items.map_err(explain)?.into_iter().next() else {
+            let Some(item) = saved(server).await?.into_iter().next() else {
                 return Ok(None);
             };
             let secret = item.secret().await.map_err(explain)?;
-            Ok(String::from_utf8(secret.as_bytes().to_vec())
-                .ok()
-                .map(Token))
+            let text = String::from_utf8(secret.as_bytes().to_vec());
+            Ok(text.ok().map(Token))
         })
     }
 
     fn save(&self, server: &str, token: &Token) -> Result<(), StoreError> {
         async_io::block_on(async {
+            let keyring = service().await?.default_collection().await;
+            let keyring = keyring.map_err(explain)?;
+            keyring.unlock(None).await.map_err(explain)?;
             let label = format!("Gitea token for {server}");
-            unlocked()
-                .await?
-                .create_item(&label, &labels(server), token.reveal(), true)
+            keyring
+                .create_item(&label, &labels(server), token.reveal(), true, None)
                 .await
-                .map_err(explain)
+                .map_err(explain)?;
+            Ok(())
         })
     }
 
     fn delete(&self, server: &str) -> Result<(), StoreError> {
         async_io::block_on(async {
-            let keyring = unlocked().await?;
-            keyring.delete(&labels(server)).await.map_err(explain)
+            for item in saved(server).await? {
+                item.delete(None).await.map_err(explain)?;
+            }
+            Ok(())
         })
     }
 }
@@ -112,6 +129,10 @@ impl TokenStore for Keyring {
 pub struct SessionOnly;
 
 impl TokenStore for SessionOnly {
+    fn available(&self) -> bool {
+        false
+    }
+
     fn load(&self, _: &str) -> Result<Option<Token>, StoreError> {
         Err(StoreError::Unavailable)
     }
