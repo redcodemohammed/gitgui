@@ -3,6 +3,7 @@
 mod runner;
 
 pub use runner::{Git, GitError, Output, Running, Stopper};
+pub mod actions;
 mod log;
 mod refs;
 mod status;

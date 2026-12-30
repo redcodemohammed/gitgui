@@ -242,7 +242,7 @@ fn connect(from: usize, to: Option<usize>, run: usize, first: bool, lanes: &[usi
         }
         return edge;
     }
-    let below = to.map_or(lanes.len(), |to| to) - from;
+    let below = to.unwrap_or(lanes.len()) - from;
     let both = from_lane != run && run != to_lane;
     let room = ROW * below as f32 / if both { 2.0 } else { 1.0 };
     let bend = |top: f32, height: f32, left: usize, right: usize, row: usize| {
