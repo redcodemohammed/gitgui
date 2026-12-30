@@ -6,7 +6,7 @@ It uses the `git` you have installed, with your own settings, hooks and sign-in.
 
 ## Build and run
 
-You need git, Rust 1.95 or later, and these packages (Ubuntu names):
+You need git, Rust 1.100 or later, and these packages (Ubuntu names):
 
 ```bash
 sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev
