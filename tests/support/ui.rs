@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gitgui::app::AppState;
 use gitgui::ui::window::MainWindow;
 use gpui_kit::base::Root;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
 use tempfile::TempDir;
 
@@ -21,7 +21,10 @@ impl Ui {
     pub fn empty(cx: &mut TestAppContext) -> Ui {
         common::isolate();
         cx.executor().allow_parking();
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
         let config = TempDir::new().unwrap();
         let file = config.path().join("settings.json");
         let state = cx.update(|cx| cx.new(|_| AppState::new(file)));
@@ -93,6 +96,26 @@ impl Ui {
         self.with(cx, |window, _| {
             window.find(id).label().unwrap_or_default().to_string()
         })
+    }
+
+    /// Clicks something by its label, such as a menu item.
+    pub fn click_label(&self, cx: &mut TestAppContext, label: &str) {
+        self.with(cx, |window, cx| {
+            let at = window.find_by_label(label).bounds().center();
+            window.click_at("main", at, cx);
+        });
+        self.settle(cx);
+    }
+
+    pub fn right_click(&self, cx: &mut TestAppContext, id: &str) {
+        let id = id.to_string();
+        self.with(cx, |window, cx| window.right_click(id, cx));
+        self.settle(cx);
+    }
+
+    pub fn disabled(&self, cx: &mut TestAppContext, id: &str) -> bool {
+        let id = id.to_string();
+        self.with(cx, |window, _| window.find(id).disabled() == Some(true))
     }
 
     pub fn selected(&self, cx: &mut TestAppContext, id: &str) -> Option<bool> {

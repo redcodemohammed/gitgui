@@ -1,10 +1,14 @@
 //! Details of the selected commit and branch.
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
 
+use super::actions::Act;
+use super::dialogs::Dialog;
 use super::theme::{MONO, date, now, palette};
 use super::window::{MainWindow, short};
 use crate::app::{Selection, Snapshot};
@@ -28,7 +32,9 @@ impl MainWindow {
             }
             Some(Selection::Remote(remote, name)) => {
                 let title = format!("{remote}/{name}");
-                content.push(self.heading(title, "Remote", cx).into_any_element())
+                let part = self.heading(title, "Remote", cx);
+                let part = part.child(self.action_rows(selection.as_ref().unwrap(), cx));
+                content.push(part.into_any_element())
             }
             Some(Selection::Tag(name)) => {
                 let tag = snapshot.refs.tags.iter().find(|tag| &tag.name == name);
@@ -36,7 +42,9 @@ impl MainWindow {
                     true => "Annotated tag",
                     false => "Tag",
                 };
-                content.push(self.heading(name.clone(), kind, cx).into_any_element())
+                let part = self.heading(name.clone(), kind, cx);
+                let part = part.child(self.action_rows(selection.as_ref().unwrap(), cx));
+                content.push(part.into_any_element())
             }
             Some(Selection::Commit(_)) | None => {}
         }
@@ -122,6 +130,36 @@ impl MainWindow {
                         cx,
                     )),
             )
+            .child(self.commit_buttons(sha, cx))
+    }
+
+    fn commit_buttons(&self, sha: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.state.read(cx).busy.is_some();
+        let sha = sha.to_string();
+        let button = |id: &'static str, name, label, dialog: Dialog| {
+            Button::new(id)
+                .small()
+                .icon(name)
+                .label(label)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(Act::Open(dialog.clone()), window, cx);
+                }))
+        };
+        h_flex()
+            .gap(px(6.))
+            .child(button(
+                "branch-here",
+                IconName::GitBranch,
+                "Branch here",
+                Dialog::NewBranch { start: sha.clone() },
+            ))
+            .child(button(
+                "tag-here",
+                IconName::Tag,
+                "Tag here",
+                Dialog::NewTag { target: sha },
+            ))
     }
 
     fn branch_details(&self, snapshot: &Snapshot, name: &str, cx: &mut Context<Self>) -> Div {
@@ -149,12 +187,14 @@ impl MainWindow {
             fact(&format!("vs {}", main.name), value, cx)
         });
         let note = if branch.current { "Current" } else { "" };
-        self.heading(name.to_string(), note, cx).child(
-            v_flex()
-                .child(fact("Upstream", div().child(upstream), cx))
-                .child(fact("Sync", div().child(sync), cx))
-                .children(compare),
-        )
+        self.heading(name.to_string(), note, cx)
+            .child(
+                v_flex()
+                    .child(fact("Upstream", div().child(upstream), cx))
+                    .child(fact("Sync", div().child(sync), cx))
+                    .children(compare),
+            )
+            .child(self.action_rows(&Selection::Branch(name.to_string()), cx))
     }
 }
 

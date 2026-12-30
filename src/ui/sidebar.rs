@@ -1,17 +1,21 @@
 //! Branches and tags, with a filter.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::actions::Act;
+use super::dialogs::Dialog;
 use super::theme::{ITEM, age, icon, now, palette};
 use super::window::MainWindow;
 use crate::app::{Selection, Snapshot};
-use crate::git::{Branch, Track};
+use crate::git::{Branch, Head, Track};
 
 impl MainWindow {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -22,6 +26,21 @@ impl MainWindow {
         let matches = |name: &str| name.to_lowercase().contains(&wanted);
         let now = now();
         let refs = &snapshot.refs;
+
+        // New branches and tags start at what is checked out.
+        let head = match &snapshot.status.head {
+            Head::Branch(name) => Some(format!("refs/heads/{name}")),
+            Head::Detached(sha) => Some(sha.clone()),
+            Head::Unborn(_) => None,
+        };
+        let new_branch = head.clone().map(|start| {
+            let dialog = Dialog::NewBranch { start };
+            ("new-branch", "New branch", dialog)
+        });
+        let new_tag = head.map(|target| {
+            let dialog = Dialog::NewTag { target };
+            ("new-tag", "New tag", dialog)
+        });
 
         let mut sections = Vec::new();
         let local: Vec<_> = refs.local.iter().filter(|b| matches(&b.name)).collect();
@@ -47,7 +66,7 @@ impl MainWindow {
             )
         });
         let rows: Vec<_> = rows.collect();
-        sections.push(self.section("Local", "local", rows, cx));
+        sections.push(self.section("Local", "local", rows, new_branch, cx));
 
         for remote in &refs.remotes {
             let branches = refs.remote.iter().filter(|b| &b.remote == remote);
@@ -67,7 +86,7 @@ impl MainWindow {
                     )
                 });
             let rows: Vec<_> = rows.collect();
-            sections.push(self.section(remote, "remote", rows, cx));
+            sections.push(self.section(remote, "remote", rows, None, cx));
         }
 
         let tags = refs.tags.iter().filter(|tag| matches(&tag.name));
@@ -85,7 +104,7 @@ impl MainWindow {
             )
         });
         let rows: Vec<_> = rows.collect();
-        sections.push(self.section("Tags", "tags", rows, cx));
+        sections.push(self.section("Tags", "tags", rows, new_tag, cx));
 
         v_flex()
             .flex_none()
@@ -124,9 +143,23 @@ impl MainWindow {
         title: &str,
         kind: &'static str,
         rows: Vec<AnyElement>,
+        add: Option<(&'static str, &'static str, Dialog)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = palette(cx);
+        let busy = self.state.read(cx).busy.is_some();
+        let add = add.map(|(id, label, dialog)| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(IconName::Plus)
+                .accessibility_label(label)
+                .tooltip(label)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(Act::Open(dialog.clone()), window, cx);
+                }))
+        });
         v_flex()
             .child(
                 h_flex()
@@ -142,7 +175,8 @@ impl MainWindow {
                             .text_color(palette.muted)
                             .child(title.to_string()),
                     )
-                    .child(div().flex_1().child(rows.len().to_string())),
+                    .child(div().flex_1().child(rows.len().to_string()))
+                    .children(add),
             )
             .child(
                 v_flex()
@@ -168,6 +202,7 @@ impl MainWindow {
     ) -> AnyElement {
         let palette = palette(cx);
         let selected = self.state.read(cx).selection.as_ref() == Some(&target);
+        let menu = self.menu_for(target.clone(), cx);
         h_flex()
             .id(SharedString::from(id))
             .role(Role::ListBoxOption)
@@ -191,6 +226,7 @@ impl MainWindow {
                     .child(note),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(target.clone(), cx)))
+            .context_menu(menu)
             .into_any_element()
     }
 }

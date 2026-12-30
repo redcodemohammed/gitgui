@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use gpui_kit::{AppContext, Context, SharedString};
+use gpui_kit::{AppContext, Context, EventEmitter, SharedString};
 
+use crate::git::actions::{self, publish_remote, unique_commits};
 use crate::git::conflict::{Operation, read_operation};
 use crate::git::{
     Commit, Git, GitError, Head, Log, PAGE, Refs, Status, ahead_behind, merged_into, read_log,
@@ -30,6 +31,8 @@ pub struct Snapshot {
     /// Local branches that are part of the main one.
     pub merged: HashSet<String>,
     pub fetched: Option<SystemTime>,
+    /// Where new branches and tags are pushed. `None` when it isn't clear.
+    pub publish_to: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,7 +71,12 @@ impl Snapshot {
             .read_text(&["rev-parse", "--git-path", "FETCH_HEAD"])
             .ok()
             .and_then(|path| git.root().join(path).metadata().ok()?.modified().ok());
+        let current = match &status.head {
+            Head::Branch(name) => name,
+            _ => "HEAD",
+        };
         Ok(Snapshot {
+            publish_to: publish_remote(git, current)?,
             operation: read_operation(git)?,
             layout: graph::layout(&log.commits, main),
             rows: log
@@ -88,6 +96,18 @@ impl Snapshot {
 
     pub fn commit(&self, sha: &str) -> Option<&Commit> {
         self.rows.get(sha).map(|row| &self.log.commits[*row])
+    }
+
+    pub fn contains(&self, selection: &Selection) -> bool {
+        match selection {
+            Selection::Commit(sha) => self.rows.contains_key(sha),
+            Selection::Branch(name) => self.refs.local.iter().any(|b| &b.name == name),
+            Selection::Remote(remote, name) => {
+                let mut all = self.refs.remote.iter();
+                all.any(|b| &b.remote == remote && &b.name == name)
+            }
+            Selection::Tag(name) => self.refs.tags.iter().any(|tag| &tag.name == name),
+        }
     }
 
     pub fn current_branch(&self) -> Option<&str> {
@@ -146,6 +166,18 @@ pub struct Problem {
     /// A recent repository that can't be opened any more.
     pub forget: Option<PathBuf>,
 }
+
+/// Something the window has to ask about.
+#[derive(Clone, Debug)]
+pub enum Question {
+    /// A branch holds commits, by short hash and subject, that nothing else has.
+    DeleteBranch {
+        name: String,
+        commits: Vec<(String, String)>,
+    },
+}
+
+impl EventEmitter<Question> for AppState {}
 
 pub struct AppState {
     pub git: Option<Git>,
@@ -312,6 +344,49 @@ impl AppState {
         cx.notify();
     }
 
+    /// Deletes a branch, or asks first if that would lose commits.
+    pub fn delete_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        let target = name.clone();
+        self.act_then(
+            format!("Deleting {name}…"),
+            move |git| {
+                let commits = unique_commits(git, &target)?;
+                if commits.is_empty() {
+                    actions::delete_branch(git, &target)?;
+                }
+                Ok(commits)
+            },
+            move |_, commits, cx| {
+                if let Some(commits) = commits.filter(|commits| !commits.is_empty()) {
+                    cx.emit(Question::DeleteBranch { name, commits });
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Runs a change, and selects what it made.
+    pub fn act_and_select<T: Send + 'static>(
+        &mut self,
+        label: impl Into<SharedString>,
+        job: impl FnOnce(&Git) -> Result<T, GitError> + Send + 'static,
+        selection: Selection,
+        cx: &mut Context<Self>,
+    ) {
+        self.act_then(
+            label,
+            job,
+            move |this, _, cx| {
+                // Creating can work and publishing after it fail.
+                let snapshot = this.snapshot.as_ref();
+                if snapshot.is_some_and(|now| now.contains(&selection)) {
+                    this.select(selection, cx);
+                }
+            },
+            cx,
+        );
+    }
+
     /// Whether a merge or the like stopped halfway.
     pub fn stopped(&self) -> bool {
         let snapshot = self.snapshot.as_ref();
@@ -362,16 +437,8 @@ impl AppState {
     }
 
     fn show(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
-        let still_there = match &self.selection {
-            None => false,
-            Some(Selection::Commit(sha)) => snapshot.rows.contains_key(sha),
-            Some(Selection::Branch(name)) => snapshot.refs.local.iter().any(|b| &b.name == name),
-            Some(Selection::Remote(remote, name)) => {
-                let mut all = snapshot.refs.remote.iter();
-                all.any(|b| &b.remote == remote && &b.name == name)
-            }
-            Some(Selection::Tag(name)) => snapshot.refs.tags.iter().any(|tag| &tag.name == name),
-        };
+        let still_there = self.selection.as_ref();
+        let still_there = still_there.is_some_and(|selection| snapshot.contains(selection));
         if !still_there {
             self.selection = match &snapshot.status.head {
                 Head::Branch(name) => Some(Selection::Branch(name.clone())),

@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -142,6 +143,7 @@ impl MainWindow {
             name += label.text();
         }
         let sha = commit.sha.clone();
+        let menu = self.menu_for(Selection::Commit(sha.clone()), cx);
         let cell = || div().flex_none().text_color(palette.muted).truncate();
         h_flex()
             .id(SharedString::from(format!("commit:{sha}")))
@@ -197,6 +199,7 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select(Selection::Commit(sha.clone()), cx);
             }))
+            .context_menu(menu)
     }
 }
 

@@ -10,14 +10,30 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::theme::{self, ghost, icon, palette};
-use crate::app::{AppState, Selection, Snapshot};
+use super::dialogs::{self, Dialog};
+use super::theme::{self, icon, palette};
+use crate::app::{AppState, Question, Selection, Snapshot};
 use crate::git::Head;
 
 actions!(
     gitgui,
     [Refresh, FocusFilter, Cancel, NextCommit, PreviousCommit]
 );
+
+/// Runs what the selection offers under this key.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = gitgui, no_json)]
+pub struct Shortcut(&'static str);
+
+const SHORTCUTS: [(&str, &str); 7] = [
+    ("enter", "↵"),
+    ("n", "N"),
+    ("m", "M"),
+    ("r", "R"),
+    ("f2", "F2"),
+    ("u", "U"),
+    ("delete", "Del"),
+];
 
 /// Key context of the main window. Plain letters only work outside text fields.
 pub(super) const CONTEXT: &str = "GitGui";
@@ -31,6 +47,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextCommit, Some(CONTEXT_NO_INPUT)),
         KeyBinding::new("up", PreviousCommit, Some(CONTEXT_NO_INPUT)),
     ]);
+    cx.bind_keys(
+        SHORTCUTS.map(|(key, name)| KeyBinding::new(key, Shortcut(name), Some(CONTEXT_NO_INPUT))),
+    );
 }
 
 pub struct MainWindow {
@@ -52,6 +71,14 @@ impl MainWindow {
         let subscriptions = vec![
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.state_changed(window, cx)
+            }),
+            cx.subscribe_in(&state, window, |this, _, question, window, cx| {
+                let Question::DeleteBranch { name, commits } = question.clone();
+                let dialog = Dialog::DeleteBranch {
+                    branch: name,
+                    commits,
+                };
+                dialogs::open(dialog, this.state.clone(), window, cx);
             }),
             cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -208,28 +235,49 @@ impl MainWindow {
             .child(self.sync_buttons(cx))
     }
 
+    /// What is checked out, with a list of branches to switch to.
     fn head_button(&self, head: String, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        h_flex()
-            .id("head")
-            .role(Role::Label)
-            .aria_label(head.clone())
-            .test_support()
-            .gap(px(6.))
-            .px(px(8.))
-            .font_medium()
+        let state = self.state.read(cx);
+        let snapshot = state.snapshot.as_ref();
+        let branches: Vec<_> = snapshot
+            .map(|now| now.refs.local.iter().map(|b| (b.name.clone(), b.current)))
+            .into_iter()
+            .flatten()
+            .collect();
+        let blocked = state.busy.is_some() || branches.is_empty();
+        let this = cx.entity();
+        Button::new("head")
+            .ghost()
+            .small()
+            .accessibility_label(head.clone())
+            .disabled(blocked)
             .child(icon(IconName::GitBranch, palette.accent))
-            .child(head)
-    }
-
-    fn sync_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex().gap(px(4.)).child(
-            ghost("refresh", IconName::RefreshCw, "Refresh")
-                .tooltip("Read the repository again (Ctrl+R)")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |state, cx| state.refresh(cx));
-                })),
-        )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(palette.text)
+                    .child(head),
+            )
+            .child(icon(IconName::ChevronDown, palette.muted))
+            .dropdown_menu(move |menu, _, _| {
+                let menu = menu
+                    .scrollable(true)
+                    .max_h(px(480.))
+                    .label("Switch to branch");
+                branches.iter().fold(menu, |menu, (name, current)| {
+                    let (this, target) = (this.clone(), name.clone());
+                    menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(*current)
+                            .disabled(*current)
+                            .on_click(move |_, _, cx| {
+                                let target = target.clone();
+                                this.update(cx, |this, cx| this.switch_to(target, cx));
+                            }),
+                    )
+                })
+            })
     }
 
     fn error_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -418,6 +466,7 @@ impl Render for MainWindow {
         let open = self.state.read(cx).snapshot.is_some();
         let base = v_flex()
             .id("main")
+            .test_support()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .size_full()
@@ -437,6 +486,13 @@ impl Render for MainWindow {
                     .update(cx, |filter, cx| filter.set_value("", window, cx));
                 this.focus.focus(window, cx);
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, shortcut: &Shortcut, window, cx| {
+                // Enter belongs to a focused button before it belongs to the list.
+                if shortcut.0 == "↵" && !this.focus.is_focused(window) {
+                    return cx.propagate();
+                }
+                this.shortcut(shortcut.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousCommit, _, cx| this.step(-1, cx)));
