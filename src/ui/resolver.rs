@@ -842,7 +842,7 @@ impl Resolver {
             button("use-theirs", "Use theirs", Choice::Theirs),
         );
         v_flex()
-            .flex_none()
+            .w_full()
             .border_b_1()
             .border_color(palette.line)
             .child(

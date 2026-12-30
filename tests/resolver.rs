@@ -574,3 +574,14 @@ fn only_conflicts_in_view_are_drawn(cx: &mut TestAppContext) {
     assert!(ui.shows(cx, "conflict:59"));
     assert!(!ui.shows(cx, "conflict:0"));
 }
+
+#[gpui_kit::test]
+fn conflicts_fill_the_width(cx: &mut TestAppContext) {
+    let repo = merging(&["a"]);
+    let ui = Ui::open(cx, &repo);
+    ui.with(cx, |window, _| {
+        use gpui_kit::test::TestWindowExt;
+        let right = |id: &str| window.find(id.to_string()).bounds().right();
+        assert_eq!(right("theirs:0"), right("resolver"));
+    });
+}
