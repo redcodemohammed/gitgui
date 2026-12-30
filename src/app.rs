@@ -2,19 +2,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::{AppContext, Context, EventEmitter, SharedString};
 
 use crate::git::actions::{self, publish_remote, unique_commits};
+use crate::git::command::risk;
 use crate::git::conflict::{Operation, read_operation};
 use crate::git::{
-    Commit, Git, GitError, Head, Log, PAGE, Refs, Status, ahead_behind, merged_into, read_log,
-    read_refs, read_status,
+    Commit, Git, GitError, Head, Log, PAGE, Refs, Status, Stopper, ahead_behind, merged_into,
+    read_log, read_refs, read_status,
 };
 use crate::graph::{self, Layout};
 use crate::settings::Settings;
+use crate::transcript::Transcript;
 
 /// Everything read from a repository at one moment.
 #[derive(Debug)]
@@ -175,9 +177,26 @@ pub enum Question {
         name: String,
         commits: Vec<(String, String)>,
     },
+    /// A typed command can destroy work, for this reason.
+    RunCommand { args: Vec<String>, reason: String },
 }
 
 impl EventEmitter<Question> for AppState {}
+
+/// What a running command and the window tell each other.
+#[derive(Default)]
+struct Pipe {
+    output: Vec<u8>,
+    stopper: Option<Stopper>,
+    stop: bool,
+    /// How it ended.
+    result: Option<Result<i32, String>>,
+}
+
+/// Output waiting to be shown. The command waits while there is more.
+const WAITING: usize = 1 << 20;
+/// How often new output is shown.
+const TICK: Duration = Duration::from_millis(50);
 
 pub struct AppState {
     pub git: Option<Git>,
@@ -189,6 +208,10 @@ pub struct AppState {
     pub busy: Option<SharedString>,
     pub error: Option<Problem>,
     pub settings: Settings,
+    /// What the command panel shows.
+    pub transcript: Transcript,
+    /// The typed command that is running.
+    command: Option<Arc<Mutex<Pipe>>>,
     settings_file: PathBuf,
     /// Commits to load.
     count: usize,
@@ -207,6 +230,8 @@ impl AppState {
             busy: None,
             error: None,
             settings: Settings::load(&settings_file),
+            transcript: Transcript::default(),
+            command: None,
             settings_file,
             count: PAGE,
             loading_more: false,
@@ -387,6 +412,108 @@ impl AppState {
         );
     }
 
+    /// Runs a typed command, or asks first if it can destroy work.
+    pub fn check_and_run(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+        let Some(git) = self.git.clone().filter(|_| self.busy.is_none()) else {
+            return;
+        };
+        let check = cx.background_spawn(async move {
+            let reason = risk(&git, &args);
+            (args, reason)
+        });
+        cx.spawn(async move |this, cx| {
+            let (args, reason) = check.await;
+            this.update(cx, |this, cx| match reason {
+                Some(reason) => cx.emit(Question::RunCommand { args, reason }),
+                None => this.run_command(args, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs any git command and shows its output as it comes.
+    pub fn run_command(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+        let Some(git) = self.git.clone().filter(|_| self.busy.is_none()) else {
+            return;
+        };
+        let name = args.first().cloned().unwrap_or_default();
+        self.busy = Some(format!("Running git {name}…").into());
+        self.error = None;
+        self.generation += 1;
+        self.loading_more = false;
+        self.transcript.start(&args);
+        let pipe = Arc::new(Mutex::new(Pipe::default()));
+        self.command = Some(pipe.clone());
+        // It can take hours, so it gets its own thread.
+        let shared = pipe.clone();
+        std::thread::spawn(move || {
+            let result = follow(&git, &args, &shared);
+            lock(&shared).result = Some(result.map_err(|error| error.to_string()));
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let (output, result, stopped) = {
+                    let mut pipe = lock(&pipe);
+                    (
+                        std::mem::take(&mut pipe.output),
+                        pipe.result.take(),
+                        pipe.stop,
+                    )
+                };
+                let finished = result.is_some();
+                let updated = this.update(cx, |this, cx| {
+                    if !output.is_empty() {
+                        this.transcript.push(&output);
+                        cx.notify();
+                    }
+                    if let Some(result) = result {
+                        this.command_ended(result, stopped, cx);
+                    }
+                });
+                if finished || updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn command_ended(
+        &mut self,
+        result: Result<i32, String>,
+        stopped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let remark = match result {
+            _ if stopped => Some("Stopped".to_string()),
+            Ok(0) => None,
+            Ok(code) => Some(format!("Exited with code {code}")),
+            Err(error) => Some(error),
+        };
+        self.transcript.end(remark.as_deref());
+        self.command = None;
+        self.busy = None;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    pub fn command_running(&self) -> bool {
+        self.command.is_some()
+    }
+
+    pub fn stop_command(&mut self) {
+        if let Some(pipe) = &self.command {
+            let mut pipe = lock(pipe);
+            pipe.stop = true;
+            if let Some(stopper) = &pipe.stopper {
+                stopper.stop();
+            }
+        }
+    }
+
     /// Whether a merge or the like stopped halfway.
     pub fn stopped(&self) -> bool {
         let snapshot = self.snapshot.as_ref();
@@ -508,4 +635,28 @@ impl AppState {
         })
         .detach();
     }
+}
+
+/// Runs a command to its end, handing over output on the way.
+fn follow(git: &Git, args: &[String], pipe: &Mutex<Pipe>) -> Result<i32, GitError> {
+    let mut running = git.spawn(args)?;
+    {
+        let mut pipe = lock(pipe);
+        let stopper = running.stopper();
+        if pipe.stop {
+            stopper.stop();
+        }
+        pipe.stopper = Some(stopper);
+    }
+    for chunk in running.chunks() {
+        while lock(pipe).output.len() > WAITING {
+            std::thread::sleep(TICK / 10);
+        }
+        lock(pipe).output.extend_from_slice(&chunk);
+    }
+    Ok(running.wait())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

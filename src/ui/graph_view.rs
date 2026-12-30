@@ -121,7 +121,7 @@ impl MainWindow {
                 .vertical_scrollbar(&self.graph_scroll)
                 .into_any_element()
         };
-        v_flex().flex_1().min_w_0().child(header).child(body)
+        v_flex().size_full().child(header).child(body)
     }
 
     fn commit_row(

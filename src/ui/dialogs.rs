@@ -17,6 +17,7 @@ use super::theme::{MONO, palette};
 use super::window::short;
 use crate::app::{AppState, Selection, Snapshot};
 use crate::git::{actions, ahead_behind};
+use crate::transcript::command_line;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
@@ -52,6 +53,11 @@ pub enum Dialog {
     DeleteTag {
         name: String,
         remote: Option<String>,
+    },
+    /// A typed command that can destroy work.
+    RunCommand {
+        args: Vec<String>,
+        reason: String,
     },
 }
 
@@ -211,6 +217,7 @@ impl ActionDialog {
                 name,
                 remote: Some(remote),
             } => format!("Delete tag {name} on {remote}?"),
+            Dialog::RunCommand { .. } => "Run this command?".into(),
         }
     }
 
@@ -399,6 +406,7 @@ impl ActionDialog {
                 },
                 cx,
             ),
+            Dialog::RunCommand { args, .. } => state.run_command(args, cx),
         }
     }
 
@@ -446,6 +454,7 @@ impl ActionDialog {
                 remote: Some(remote),
                 ..
             } => format!("This removes the tag from {remote} for everyone who uses it."),
+            Dialog::RunCommand { reason, .. } => reason.clone(),
             Dialog::NewBranch { .. } | Dialog::NewTag { .. } | Dialog::Upstream { .. } => {
                 return None;
             }
@@ -489,6 +498,7 @@ impl ActionDialog {
                 name,
                 remote: Some(remote),
             } => format!("git push {remote} --delete refs/tags/{name}"),
+            Dialog::RunCommand { args, .. } => command_line(args),
             _ => return None,
         })
     }
@@ -508,6 +518,7 @@ impl ActionDialog {
                 remote: Some(remote),
                 ..
             } => (format!("Delete on {remote}"), true),
+            Dialog::RunCommand { .. } => ("Run command".into(), true),
         }
     }
 }

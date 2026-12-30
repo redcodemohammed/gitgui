@@ -6,10 +6,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::command_panel::{self, CommandPanel};
 use super::dialogs::{self, Dialog};
 use super::theme::{self, icon, palette};
 use crate::app::{AppState, Question, Selection, Snapshot};
@@ -47,6 +49,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextCommit, Some(CONTEXT_NO_INPUT)),
         KeyBinding::new("up", PreviousCommit, Some(CONTEXT_NO_INPUT)),
     ]);
+    command_panel::bind_keys(cx);
     cx.bind_keys(
         SHORTCUTS.map(|(key, name)| KeyBinding::new(key, Shortcut(name), Some(CONTEXT_NO_INPUT))),
     );
@@ -57,6 +60,7 @@ pub struct MainWindow {
     pub(super) filter: Entity<InputState>,
     pub(super) focus: FocusHandle,
     pub(super) graph_scroll: UniformListScrollHandle,
+    pub(super) command: CommandPanel,
     /// The commit the graph last scrolled to.
     scrolled_to: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -73,10 +77,12 @@ impl MainWindow {
                 this.state_changed(window, cx)
             }),
             cx.subscribe_in(&state, window, |this, _, question, window, cx| {
-                let Question::DeleteBranch { name, commits } = question.clone();
-                let dialog = Dialog::DeleteBranch {
-                    branch: name,
-                    commits,
+                let dialog = match question.clone() {
+                    Question::DeleteBranch { name, commits } => Dialog::DeleteBranch {
+                        branch: name,
+                        commits,
+                    },
+                    Question::RunCommand { args, reason } => Dialog::RunCommand { args, reason },
                 };
                 dialogs::open(dialog, this.state.clone(), window, cx);
             }),
@@ -92,6 +98,7 @@ impl MainWindow {
                 }
             }),
         ];
+        let command = CommandPanel::new(window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         MainWindow {
@@ -99,6 +106,7 @@ impl MainWindow {
             filter,
             focus,
             graph_scroll: UniformListScrollHandle::new(),
+            command,
             scrolled_to: None,
             _subscriptions: subscriptions,
         }
@@ -116,6 +124,7 @@ impl MainWindow {
             }
             self.scrolled_to = sha;
         }
+        self.show_transcript(window, cx);
         window.set_window_title(&self.repository_name(cx).unwrap_or("gitgui".into()));
         cx.notify();
     }
@@ -509,7 +518,22 @@ impl Render for MainWindow {
                     .min_h_0()
                     .items_stretch()
                     .child(self.sidebar(cx))
-                    .child(self.graph(window, cx))
+                    .child(
+                        v_flex().flex_1().min_w_0().child(
+                            v_resizable("centre")
+                                .child(
+                                    resizable_panel()
+                                        .size_range(px(120.)..Pixels::MAX)
+                                        .child(self.graph(window, cx)),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(px(170.))
+                                        .size_range(px(72.)..px(900.))
+                                        .child(self.command_panel(cx)),
+                                ),
+                        ),
+                    )
                     .child(self.inspector(cx)),
             )
             .child(self.status_bar(cx))

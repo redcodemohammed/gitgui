@@ -1,6 +1,7 @@
 //! The window. Views read [`crate::app::AppState`] and call its methods.
 
 mod actions;
+mod command_panel;
 pub mod dialogs;
 mod graph_view;
 mod inspector;
