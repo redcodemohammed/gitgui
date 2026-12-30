@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -102,7 +103,7 @@ impl Git {
     }
 
     /// Runs a command that only reads, with output that doesn't depend on the locale.
-    pub fn read(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    pub fn read(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>, GitError> {
         let mut command = self.command();
         command
             .env("LC_ALL", "C")
@@ -126,13 +127,13 @@ impl Git {
     }
 
     /// Runs a command that changes something.
-    pub fn write(&self, args: &[&str]) -> Result<Output, GitError> {
+    pub fn write(&self, args: &[impl AsRef<OsStr>]) -> Result<Output, GitError> {
         self.write_with_editor(args, NO_EDITOR)
     }
 
     pub(super) fn write_with_editor(
         &self,
-        args: &[&str],
+        args: &[impl AsRef<OsStr>],
         editor: &str,
     ) -> Result<Output, GitError> {
         let mut command = self.command();
@@ -270,11 +271,12 @@ fn follow(
 
 pub(super) fn path_from(bytes: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    PathBuf::from(OsStr::from_bytes(bytes))
 }
 
-fn owned(args: &[&str]) -> Vec<String> {
-    args.iter().map(|arg| arg.to_string()).collect()
+fn owned(args: &[impl AsRef<OsStr>]) -> Vec<String> {
+    let text = |arg: &OsStr| arg.to_string_lossy().into_owned();
+    args.iter().map(|arg| text(arg.as_ref())).collect()
 }
 
 fn code(status: ExitStatus) -> i32 {
