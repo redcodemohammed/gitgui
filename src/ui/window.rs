@@ -1,0 +1,461 @@
+//! The main window: top bar, side lists, graph, details and status bar.
+
+use std::path::PathBuf;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use super::theme::{self, ghost, icon, palette};
+use crate::app::{AppState, Selection, Snapshot};
+use crate::git::Head;
+
+actions!(
+    gitgui,
+    [Refresh, FocusFilter, Cancel, NextCommit, PreviousCommit]
+);
+
+/// Key context of the main window. Plain letters only work outside text fields.
+pub(super) const CONTEXT: &str = "GitGui";
+const CONTEXT_NO_INPUT: &str = "GitGui && !Input";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-r", Refresh, Some(CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+        KeyBinding::new("/", FocusFilter, Some(CONTEXT_NO_INPUT)),
+        KeyBinding::new("down", NextCommit, Some(CONTEXT_NO_INPUT)),
+        KeyBinding::new("up", PreviousCommit, Some(CONTEXT_NO_INPUT)),
+    ]);
+}
+
+pub struct MainWindow {
+    pub(super) state: Entity<AppState>,
+    pub(super) filter: Entity<InputState>,
+    pub(super) focus: FocusHandle,
+    pub(super) graph_scroll: UniformListScrollHandle,
+    /// The commit the graph last scrolled to.
+    scrolled_to: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MainWindow {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
+        theme::follow_system(window, cx);
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter branches and tags"));
+        let subscriptions = vec![
+            cx.observe_in(&state, window, |this, _, window, cx| {
+                this.state_changed(window, cx)
+            }),
+            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.observe_window_appearance(window, |_, window, cx| theme::follow_system(window, cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.state.update(cx, |state, cx| state.refresh(cx));
+                }
+            }),
+        ];
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        MainWindow {
+            state,
+            filter,
+            focus,
+            graph_scroll: UniformListScrollHandle::new(),
+            scrolled_to: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let sha = state.selected_sha().map(str::to_string);
+        if sha != self.scrolled_to {
+            let snapshot = state.snapshot.as_ref();
+            let row = snapshot.and_then(|now| now.rows.get(sha.as_ref()?).copied());
+            if let Some(row) = row {
+                self.graph_scroll
+                    .scroll_to_item(row, ScrollStrategy::Nearest);
+            }
+            self.scrolled_to = sha;
+        }
+        window.set_window_title(&self.repository_name(cx).unwrap_or("gitgui".into()));
+        cx.notify();
+    }
+
+    fn repository_name(&self, cx: &App) -> Option<String> {
+        let git = self.state.read(cx).git.as_ref()?;
+        Some(git.root().file_name()?.to_string_lossy().into_owned())
+    }
+
+    pub(super) fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.select(selection, cx));
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(snapshot) = &state.snapshot else {
+            return;
+        };
+        let row = state.selected_sha().and_then(|sha| snapshot.rows.get(sha));
+        let next = row.map_or(0, |row| row.saturating_add_signed(by));
+        if let Some(commit) = snapshot.log.commits.get(next) {
+            self.select(Selection::Commit(commit.sha.clone()), cx);
+        }
+    }
+
+    pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = chosen.await;
+            this.update(cx, |this, cx| {
+                this.state.update(cx, |state, cx| match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            state.open(path, cx);
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        state.fail(format!("Couldn't show the folder dialog: {error}"));
+                        cx.notify();
+                    }
+                    _ => {}
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn repository_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.entity();
+        let state = self.state.read(cx);
+        let open = state.git.as_ref().map(|git| git.root().to_path_buf());
+        let recent: Vec<PathBuf> = state.settings.recent.clone();
+        move |mut menu, _, _| {
+            if !recent.is_empty() {
+                menu = menu.label("Recent");
+            }
+            for path in &recent {
+                let (this, target) = (this.clone(), path.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(short_path(path))
+                        .checked(open.as_ref() == Some(path))
+                        .on_click(move |_, _, cx| {
+                            let target = target.clone();
+                            this.update(cx, |this, cx| {
+                                this.state.update(cx, |state, cx| state.open(target, cx))
+                            });
+                        }),
+                );
+            }
+            let this = this.clone();
+            menu.when(!recent.is_empty(), |menu| menu.separator()).item(
+                PopupMenuItem::new("Open folder…")
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.open_folder(window, cx))
+                    }),
+            )
+        }
+    }
+
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(cx);
+        let name = self.repository_name(cx).unwrap_or_default();
+        let state = self.state.read(cx);
+        let head = state.snapshot.as_deref().map(head_text);
+        let menu = self.repository_menu(cx);
+        h_flex()
+            .flex_none()
+            .h(px(42.))
+            .px(px(10.))
+            .gap(px(6.))
+            .bg(palette.panel)
+            .border_b_1()
+            .border_color(palette.line)
+            .child(
+                Button::new("repository")
+                    .ghost()
+                    .small()
+                    .accessibility_label(format!("Repository {name}"))
+                    .child(div().font_semibold().text_size(px(13.)).child(name))
+                    .child(icon(IconName::ChevronDown, palette.muted))
+                    .dropdown_menu(menu),
+            )
+            .child(div().text_color(palette.faint).child("/"))
+            .children(head.map(|head| self.head_button(head, cx)))
+            .child(div().flex_1())
+            .child(self.sync_buttons(cx))
+    }
+
+    fn head_button(&self, head: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(cx);
+        h_flex()
+            .id("head")
+            .role(Role::Label)
+            .aria_label(head.clone())
+            .test_support()
+            .gap(px(6.))
+            .px(px(8.))
+            .font_medium()
+            .child(icon(IconName::GitBranch, palette.accent))
+            .child(head)
+    }
+
+    fn sync_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex().gap(px(4.)).child(
+            ghost("refresh", IconName::RefreshCw, "Refresh")
+                .tooltip("Read the repository again (Ctrl+R)")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |state, cx| state.refresh(cx));
+                })),
+        )
+    }
+
+    fn error_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let palette = palette(cx);
+        let problem = self.state.read(cx).error.clone()?;
+        Some(
+            h_flex()
+                .id("error")
+                .role(Role::Alert)
+                .aria_label(problem.message.clone())
+                .test_support()
+                .flex_none()
+                .items_start()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .bg(palette.raised)
+                .border_b_1()
+                .border_color(palette.line)
+                .child(
+                    div()
+                        .pt(px(3.))
+                        .child(icon(IconName::TriangleAlert, palette.danger)),
+                )
+                .child(
+                    div()
+                        .id("error-text")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .line_height(px(19.))
+                        .child(problem.message),
+                )
+                .children(problem.forget.map(|path| {
+                    Button::new("forget")
+                        .small()
+                        .label("Remove from recent")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.update(cx, |state, cx| state.forget(&path, cx));
+                        }))
+                }))
+                .child(
+                    Button::new("dismiss")
+                        .ghost()
+                        .small()
+                        .icon(IconName::X)
+                        .accessibility_label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |state, cx| state.dismiss_error(cx));
+                        })),
+                ),
+        )
+    }
+
+    fn start_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(cx);
+        let recent = self.state.read(cx).settings.recent.clone();
+        let rows = recent.into_iter().enumerate().map(|(ix, path)| {
+            let label = short_path(&path);
+            Button::new(("recent", ix))
+                .ghost()
+                .small()
+                .icon(IconName::Folder)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let path = path.clone();
+                    this.state.update(cx, |state, cx| state.open(path, cx));
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_semibold()
+                    .child("Open a git repository"),
+            )
+            .child(
+                Button::new("open-folder")
+                    .primary()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label("Open folder")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
+            )
+            .when(!rows.is_empty(), |view| {
+                view.child(
+                    v_flex()
+                        .items_start()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .text_size(px(11.))
+                                .font_semibold()
+                                .text_color(palette.muted)
+                                .child("Recent"),
+                        )
+                        .children(rows),
+                )
+            })
+    }
+
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(cx);
+        let state = self.state.read(cx);
+        let snapshot = state.snapshot.clone();
+        let busy = state.busy.clone();
+        h_flex()
+            .flex_none()
+            .h(px(24.))
+            .px(px(12.))
+            .gap(px(14.))
+            .bg(palette.panel)
+            .border_t_1()
+            .border_color(palette.line)
+            .text_size(px(11.))
+            .text_color(palette.muted)
+            .children(snapshot.as_deref().map(changes_text))
+            .children(snapshot.as_ref().and_then(|now| {
+                let since = now.fetched?.elapsed().ok()?.as_secs() as i64;
+                Some(match since {
+                    ..60 => "Fetched just now".to_string(),
+                    _ => format!("Fetched {} ago", theme::age(since)),
+                })
+            }))
+            .children(busy.map(|label| {
+                h_flex()
+                    .id("busy")
+                    .role(Role::Status)
+                    .aria_label(label.clone())
+                    .test_support()
+                    .gap(px(5.))
+                    .text_color(palette.text)
+                    .child(icon(IconName::Loader, palette.accent))
+                    .child(label)
+            }))
+            .child(div().flex_1())
+            .children(snapshot.map(|now| {
+                let (count, more) = (now.log.commits.len(), now.log.more);
+                match (count, more) {
+                    (1, _) => "1 commit, all branches".to_string(),
+                    (_, false) => format!("{count} commits, all branches"),
+                    (_, true) => format!("First {count} commits, all branches"),
+                }
+            }))
+    }
+}
+
+/// The name of the branch, or what is checked out instead of one.
+pub(super) fn head_text(snapshot: &Snapshot) -> String {
+    match &snapshot.status.head {
+        Head::Branch(name) | Head::Unborn(name) => name.clone(),
+        Head::Detached(sha) => format!("Detached at {}", short(sha)),
+    }
+}
+
+pub(super) fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
+fn changes_text(snapshot: &Snapshot) -> String {
+    match snapshot.status.changed {
+        0 => "No uncommitted changes".into(),
+        1 => "1 uncommitted file".into(),
+        count => format!("{count} uncommitted files"),
+    }
+}
+
+fn short_path(path: &std::path::Path) -> String {
+    let home = dirs::home_dir();
+    match home.and_then(|home| path.strip_prefix(home).ok().map(PathBuf::from)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(cx);
+        let open = self.state.read(cx).snapshot.is_some();
+        let base = v_flex()
+            .id("main")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(palette.background)
+            .text_color(palette.text)
+            .text_size(px(12.5))
+            .font_family(theme::SANS)
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.state.update(cx, |state, cx| state.refresh(cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusFilter, window, cx| {
+                this.filter
+                    .update(cx, |filter, cx| filter.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                this.filter
+                    .update(cx, |filter, cx| filter.set_value("", window, cx));
+                this.focus.focus(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousCommit, _, cx| this.step(-1, cx)));
+        if !open {
+            return base
+                .children(self.error_bar(cx))
+                .child(self.start_screen(cx));
+        }
+        base.child(self.top_bar(cx))
+            .children(self.error_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.sidebar(cx))
+                    .child(self.graph(window, cx))
+                    .child(self.inspector(cx)),
+            )
+            .child(self.status_bar(cx))
+    }
+}
