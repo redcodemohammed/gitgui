@@ -5,6 +5,7 @@ mod command_panel;
 pub mod dialogs;
 mod graph_view;
 mod inspector;
+mod resolver;
 mod sidebar;
 pub mod theme;
 pub mod window;

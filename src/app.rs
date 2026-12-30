@@ -9,7 +9,7 @@ use gpui_kit::{AppContext, Context, EventEmitter, SharedString};
 
 use crate::git::actions::{self, publish_remote, unique_commits};
 use crate::git::command::risk;
-use crate::git::conflict::{Operation, read_operation};
+use crate::git::conflict::{ConflictKind, Conflicted, Operation, conflicted, read_operation};
 use crate::git::{
     Commit, Git, GitError, Head, Log, PAGE, Refs, Status, Stopper, ahead_behind, merged_into,
     read_log, read_refs, read_status,
@@ -24,6 +24,9 @@ pub struct Snapshot {
     pub refs: Refs,
     pub status: Status,
     pub operation: Option<Operation>,
+    pub conflicts: Vec<Conflict>,
+    /// Whether going on would make a commit without changes.
+    pub nothing_to_commit: bool,
     pub log: Log,
     pub layout: Layout,
     /// Row of each commit.
@@ -35,6 +38,14 @@ pub struct Snapshot {
     pub fetched: Option<SystemTime>,
     /// Where new branches and tags are pushed. `None` when it isn't clear.
     pub publish_to: Option<String>,
+}
+
+/// A file to fix before a merge or the like can go on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict {
+    pub file: Conflicted,
+    /// What is on disk, if it can be edited.
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,9 +88,17 @@ impl Snapshot {
             Head::Branch(name) => name,
             _ => "HEAD",
         };
+        let operation = read_operation(git)?;
+        let conflicts = match operation {
+            Some(_) => read_conflicts(git)?,
+            None => Vec::new(),
+        };
+        let staged = || git.read(&["diff", "--cached", "--name-only"]);
         Ok(Snapshot {
             publish_to: publish_remote(git, current)?,
-            operation: read_operation(git)?,
+            nothing_to_commit: operation.is_some() && conflicts.is_empty() && staged()?.is_empty(),
+            operation,
+            conflicts,
             layout: graph::layout(&log.commits, main),
             rows: log
                 .commits
@@ -118,6 +137,22 @@ impl Snapshot {
             _ => None,
         }
     }
+}
+
+fn read_conflicts(git: &Git) -> Result<Vec<Conflict>, GitError> {
+    let files = conflicted(git)?.into_iter();
+    Ok(files
+        .map(|mut file| {
+            let text = match file.kind {
+                ConflictKind::Text => std::fs::read_to_string(git.root().join(&file.path)).ok(),
+                _ => None,
+            };
+            if text.is_none() && file.kind == ConflictKind::Text {
+                file.kind = ConflictKind::Binary;
+            }
+            Conflict { file, text }
+        })
+        .collect())
 }
 
 fn labels(refs: &Refs, head: &Head) -> HashMap<String, Vec<Label>> {
@@ -349,12 +384,12 @@ impl AppState {
             let (result, snapshot) = run.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
-                let stopped_before = this.stopped();
+                let before = this.snapshot.clone();
                 this.show_result(snapshot, cx);
                 let result = match result {
                     Ok(value) => Some(value),
                     // The resolver opens by itself and says what to do.
-                    Err(_) if this.stopped() && !stopped_before => None,
+                    Err(_) if this.newly_conflicted(before.as_deref()) => None,
                     Err(error) => {
                         this.fail(error.to_string());
                         None
@@ -518,6 +553,16 @@ impl AppState {
     pub fn stopped(&self) -> bool {
         let snapshot = self.snapshot.as_ref();
         snapshot.is_some_and(|now| now.operation.is_some())
+    }
+
+    /// Whether there are files to fix that weren't there before.
+    fn newly_conflicted(&self, before: Option<&Snapshot>) -> bool {
+        let Some(now) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let same =
+            before.is_some_and(|old| !old.conflicts.is_empty() && old.operation == now.operation);
+        !now.conflicts.is_empty() && !same
     }
 
     pub fn fail(&mut self, message: impl Into<SharedString>) {

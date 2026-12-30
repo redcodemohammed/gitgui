@@ -360,7 +360,8 @@ impl MainWindow {
     /// Runs what the selection offers under this key, if it can be used now.
     pub(super) fn shortcut(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let Some(selection) = &state.selection else {
+        // The resolver hides what would be acted on.
+        let Some(selection) = state.selection.as_ref().filter(|_| !state.stopped()) else {
             return;
         };
         let mut items = items(state, selection).into_iter().flatten();

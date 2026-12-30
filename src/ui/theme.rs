@@ -133,6 +133,10 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
         theme.mono_font_size = px(12.5);
         theme.radius = px(5.);
         theme.radius_lg = px(8.);
+        let editor = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
+        editor.editor_background = Some(palette.background.into());
+        editor.editor_gutter_background = Some(palette.background.into());
+        editor.editor_active_line = Some(palette.raised.into());
         let colors = &mut theme.colors;
         let set = |fields: &mut [&mut Hsla], color: Rgba| {
             for field in fields {

@@ -90,6 +90,60 @@ pub fn open(dialog: Dialog, state: Entity<AppState>, window: &mut Window, cx: &m
     });
 }
 
+/// Asks before something is lost, and goes ahead when told to.
+pub fn confirm(
+    title: &str,
+    text: &str,
+    button: &str,
+    go: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let [title, text, button] =
+        [title, text, button].map(|text| SharedString::from(text.to_string()));
+    let go = Rc::new(go);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let go = go.clone();
+        dialog.title(title.clone()).w(px(440.)).child(
+            v_flex()
+                .gap(px(12.))
+                .text_size(px(12.5))
+                .line_height(px(19.))
+                .child(
+                    div()
+                        .id("dialog-text")
+                        .role(Role::Label)
+                        .aria_label(text.clone())
+                        .test_support()
+                        .child(text.clone()),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(cancel_button())
+                        .child(
+                            Button::new("submit")
+                                .small()
+                                .danger()
+                                .label(button.clone())
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    go(window, cx);
+                                }),
+                        ),
+                ),
+        )
+    });
+}
+
+fn cancel_button() -> Button {
+    Button::new("cancel")
+        .small()
+        .label("Cancel")
+        .on_click(|_, window, cx| window.close_dialog(cx))
+}
+
 /// Something a list offers.
 struct Choice {
     label: String,
@@ -751,12 +805,7 @@ impl Render for ActionDialog {
                 h_flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(
-                        Button::new("cancel")
-                            .small()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
+                    .child(cancel_button())
                     .child(
                         Button::new("submit")
                             .small()

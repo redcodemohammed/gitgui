@@ -13,13 +13,22 @@ use gpui_kit::*;
 
 use super::command_panel::{self, CommandPanel};
 use super::dialogs::{self, Dialog};
+use super::resolver::Resolver;
 use super::theme::{self, icon, palette};
 use crate::app::{AppState, Question, Selection, Snapshot};
 use crate::git::Head;
 
 actions!(
     gitgui,
-    [Refresh, FocusFilter, Cancel, NextCommit, PreviousCommit]
+    [
+        Refresh,
+        FocusFilter,
+        Cancel,
+        NextCommit,
+        PreviousCommit,
+        NextConflict,
+        PreviousConflict
+    ]
 );
 
 /// Runs what the selection offers under this key.
@@ -48,6 +57,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("/", FocusFilter, Some(CONTEXT_NO_INPUT)),
         KeyBinding::new("down", NextCommit, Some(CONTEXT_NO_INPUT)),
         KeyBinding::new("up", PreviousCommit, Some(CONTEXT_NO_INPUT)),
+        KeyBinding::new("j", NextConflict, Some(CONTEXT_NO_INPUT)),
+        KeyBinding::new("k", PreviousConflict, Some(CONTEXT_NO_INPUT)),
     ]);
     command_panel::bind_keys(cx);
     cx.bind_keys(
@@ -55,12 +66,18 @@ pub fn bind_keys(cx: &mut App) {
     );
 }
 
+const UNSAVED: &str =
+    "You started fixing conflicts here. What isn't marked as resolved yet is lost.";
+
 pub struct MainWindow {
     pub(super) state: Entity<AppState>,
     pub(super) filter: Entity<InputState>,
     pub(super) focus: FocusHandle,
     pub(super) graph_scroll: UniformListScrollHandle,
     pub(super) command: CommandPanel,
+    resolver: Entity<Resolver>,
+    /// Whether the resolver is in place of the graph.
+    resolving: bool,
     /// The commit the graph last scrolled to.
     scrolled_to: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -101,7 +118,26 @@ impl MainWindow {
         let command = CommandPanel::new(window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let resolver = cx.new(|cx| Resolver::new(state.clone(), focus.clone(), window, cx));
+        let closing = resolver.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let unsaved = closing.upgrade().is_some_and(|it| it.read(cx).unsaved());
+            if unsaved {
+                let close = |window: &mut Window, _: &mut App| window.remove_window();
+                dialogs::confirm(
+                    "Close with unsaved fixes?",
+                    UNSAVED,
+                    "Close anyway",
+                    close,
+                    window,
+                    cx,
+                );
+            }
+            !unsaved
+        });
         MainWindow {
+            resolver,
+            resolving: false,
             state,
             filter,
             focus,
@@ -113,6 +149,12 @@ impl MainWindow {
     }
 
     fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resolving = self.state.read(cx).stopped();
+        if resolving != self.resolving {
+            // What had the focus is gone.
+            self.resolving = resolving;
+            self.focus.focus(window, cx);
+        }
         let state = self.state.read(cx);
         let sha = state.selected_sha().map(str::to_string);
         if sha != self.scrolled_to {
@@ -141,7 +183,7 @@ impl MainWindow {
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let Some(snapshot) = &state.snapshot else {
+        let Some(snapshot) = state.snapshot.as_ref().filter(|_| !self.resolving) else {
             return;
         };
         let row = state.selected_sha().and_then(|sha| snapshot.rows.get(sha));
@@ -149,6 +191,22 @@ impl MainWindow {
         if let Some(commit) = snapshot.log.commits.get(next) {
             self.select(Selection::Commit(commit.sha.clone()), cx);
         }
+    }
+
+    /// Opens another repository, unless that loses fixes and the user minds.
+    fn open_repository(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        if !self.resolver.read(cx).unsaved() {
+            return state.update(cx, |state, cx| state.open(path, cx));
+        }
+        dialogs::confirm(
+            "Leave unsaved fixes?",
+            UNSAVED,
+            "Open anyway",
+            move |_, cx| state.update(cx, |state, cx| state.open(path.clone(), cx)),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -160,19 +218,17 @@ impl MainWindow {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = chosen.await;
-            this.update(cx, |this, cx| {
-                this.state.update(cx, |state, cx| match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            state.open(path, cx);
-                        }
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.open_repository(path, window, cx);
                     }
-                    Ok(Err(error)) => {
-                        state.fail(format!("Couldn't show the folder dialog: {error}"));
-                        cx.notify();
-                    }
-                    _ => {}
-                });
+                }
+                Ok(Err(error)) => this.state.update(cx, |state, cx| {
+                    state.fail(format!("Couldn't show the folder dialog: {error}"));
+                    cx.notify();
+                }),
+                _ => {}
             })
             .ok();
         })
@@ -196,11 +252,9 @@ impl MainWindow {
                 menu = menu.item(
                     PopupMenuItem::new(short_path(path))
                         .checked(open.as_ref() == Some(path))
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let target = target.clone();
-                            this.update(cx, |this, cx| {
-                                this.state.update(cx, |state, cx| state.open(target, cx))
-                            });
+                            this.update(cx, |this, cx| this.open_repository(target, window, cx));
                         }),
                 );
             }
@@ -239,9 +293,18 @@ impl MainWindow {
                     .dropdown_menu(menu),
             )
             .child(div().text_color(palette.faint).child("/"))
-            .children(head.map(|head| self.head_button(head, cx)))
-            .child(div().flex_1())
-            .child(self.sync_buttons(cx))
+            .map(|bar| match self.resolving {
+                true => {
+                    let header = |it: &mut Resolver, cx: &mut Context<Resolver>| {
+                        it.header(cx).into_any_element()
+                    };
+                    bar.child(self.resolver.update(cx, header))
+                }
+                false => bar
+                    .children(head.map(|head| self.head_button(head, cx)))
+                    .child(div().flex_1())
+                    .child(self.sync_buttons(cx)),
+            })
     }
 
     /// What is checked out, with a list of branches to switch to.
@@ -503,6 +566,12 @@ impl Render for MainWindow {
                 }
                 this.shortcut(shortcut.0, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &NextConflict, _, cx| {
+                this.resolver.update(cx, |it, cx| it.step(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousConflict, _, cx| {
+                this.resolver.update(cx, |it, cx| it.step(false, cx));
+            }))
             .on_action(cx.listener(|this, _: &NextCommit, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousCommit, _, cx| this.step(-1, cx)));
         if !open {
@@ -510,32 +579,51 @@ impl Render for MainWindow {
                 .children(self.error_bar(cx))
                 .child(self.start_screen(cx));
         }
-        base.child(self.top_bar(cx))
-            .children(self.error_bar(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(self.sidebar(cx))
-                    .child(
-                        v_flex().flex_1().min_w_0().child(
-                            v_resizable("centre")
-                                .child(
-                                    resizable_panel()
-                                        .size_range(px(120.)..Pixels::MAX)
-                                        .child(self.graph(window, cx)),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .size(px(170.))
-                                        .size_range(px(72.)..px(900.))
-                                        .child(self.command_panel(cx)),
-                                ),
-                        ),
-                    )
-                    .child(self.inspector(cx)),
-            )
-            .child(self.status_bar(cx))
+        let base = base.child(self.top_bar(cx)).children(self.error_bar(cx));
+        if self.resolving {
+            return base
+                .child(
+                    v_flex().flex_1().min_h_0().child(
+                        v_resizable("resolving")
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(240.)..Pixels::MAX)
+                                    .child(self.resolver.clone()),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(px(90.))
+                                    .size_range(px(38.)..px(900.))
+                                    .child(self.command_panel(cx)),
+                            ),
+                    ),
+                )
+                .child(self.status_bar(cx));
+        }
+        base.child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(self.sidebar(cx))
+                .child(
+                    v_flex().flex_1().min_w_0().child(
+                        v_resizable("centre")
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(120.)..Pixels::MAX)
+                                    .child(self.graph(window, cx)),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(px(170.))
+                                    .size_range(px(72.)..px(900.))
+                                    .child(self.command_panel(cx)),
+                            ),
+                    ),
+                )
+                .child(self.inspector(cx)),
+        )
+        .child(self.status_bar(cx))
     }
 }
