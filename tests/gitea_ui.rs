@@ -454,3 +454,69 @@ fn asks_for_four_results_at_once_at_most(cx: &mut TestAppContext) {
     });
     assert_eq!(seen.load(Ordering::SeqCst), 4);
 }
+
+/// The body of the only pull request that was created.
+fn created(server: &Server) -> Value {
+    let requests = server.requests();
+    let posted = requests.iter().find(|it| it.method == "POST").unwrap();
+    serde_json::from_str(&posted.body).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_branch_started_from_the_remote_main_keeps_its_own_name(cx: &mut TestAppContext) {
+    for published in [true, false] {
+        let pulls = Pulls::default();
+        let server = gitea(&pulls);
+        let (repo, _bare) = repo_on(&server.address);
+        repo.git(&["switch", "-q", "-c", "work", "--track", "origin/main"]);
+        repo.commit("w", "1", "Work one");
+        if published {
+            repo.git(&["push", "-q", "origin", "work"]);
+            repo.commit("w", "2", "Work two");
+        }
+        let ui = connected(cx, &server, &repo);
+        ui.press(cx, "p");
+        if published {
+            has_label(cx, &ui, "dialog-text", "1 commit isn't pushed yet");
+        }
+        has_label(cx, &ui, "dialog-count", "commit");
+        ui.click(cx, "submit");
+        ui.wait_for(cx, "the dialog closes", |ui, cx| !ui.shows(cx, "submit"));
+        let body = created(&server);
+        assert_eq!(
+            (&body["head"], &body["base"]),
+            (&"work".into(), &"main".into())
+        );
+        has_label(cx, &ui, "branch:work", "pull request 21");
+        assert!(!ui.label(cx, "branch:main").contains("pull request"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_branch_that_follows_a_fork_does_not_show_our_pull_request(cx: &mut TestAppContext) {
+    let pulls = Pulls::default();
+    let server = gitea(&pulls);
+    let (repo, _bare) = repo_on(&server.address);
+    *pulls.lock().unwrap() = topic_pull(&repo).lock().unwrap().clone();
+    let (_other, fork) = TestRepo::with_remote();
+    repo.git(&["remote", "add", "fork", fork.path().to_str().unwrap()]);
+    repo.git(&["config", "remote.pushDefault", "origin"]);
+    repo.git(&["push", "-q", "fork", "topic"]);
+    repo.git(&["branch", "-q", "-u", "fork/topic", "topic"]);
+    let ui = connected(cx, &server, &repo);
+    has_label(cx, &ui, "remote:origin/topic", "pull request 14");
+    assert!(!ui.label(cx, "branch:topic").contains("pull request"));
+    ui.click(cx, "branch:topic");
+    assert!(!ui.shows(cx, "do:pull-request"));
+}
+
+#[gpui_kit::test]
+fn a_renamed_branch_keeps_its_pull_request(cx: &mut TestAppContext) {
+    let pulls = Pulls::default();
+    let server = gitea(&pulls);
+    let (repo, _bare) = repo_on(&server.address);
+    *pulls.lock().unwrap() = topic_pull(&repo).lock().unwrap().clone();
+    repo.git(&["branch", "-m", "topic", "better-name"]);
+    let ui = connected(cx, &server, &repo);
+    has_label(cx, &ui, "branch:better-name", "pull request 14");
+}

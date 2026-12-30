@@ -1,5 +1,7 @@
 //! Branches and tags, with a filter.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -17,6 +19,35 @@ use super::theme::{ITEM, age, icon, now, palette};
 use super::window::MainWindow;
 use crate::app::{Selection, Snapshot};
 use crate::git::{Branch, Head, Track};
+
+const TITLE: Pixels = px(26.);
+const GAP: Pixels = px(10.);
+
+/// A button that adds something to a section: its id, label and question.
+type Add = Option<(&'static str, &'static str, Dialog)>;
+
+/// A line of the sidebar. Numbers are places in the lists of the snapshot.
+enum Row {
+    Title {
+        title: String,
+        count: usize,
+        first: bool,
+        add: Add,
+    },
+    Local(usize),
+    Remote(usize),
+    Tag(usize),
+}
+
+impl Row {
+    fn height(&self) -> Pixels {
+        match self {
+            Row::Title { first: true, .. } => TITLE,
+            Row::Title { .. } => TITLE + GAP,
+            _ => ITEM,
+        }
+    }
+}
 
 impl MainWindow {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -43,69 +74,29 @@ impl MainWindow {
             ("new-tag", "New tag", dialog)
         });
 
-        let mut sections = Vec::new();
-        let local: Vec<_> = refs.local.iter().filter(|b| matches(&b.name)).collect();
-        let rows = local.iter().map(|branch| {
-            let note = note(branch, &snapshot, now);
-            let mut label = branch.name.clone();
-            if branch.current {
-                label += ", current";
-            }
-            label = format!("{label}, {note}");
-            self.item(
-                format!("branch:{}", branch.name),
-                Selection::Branch(branch.name.clone()),
-                IconName::GitBranch,
-                match branch.current {
-                    true => palette.accent,
-                    false => palette.faint,
-                },
-                &branch.name,
-                label,
-                note,
-                cx,
-            )
-        });
-        let rows: Vec<_> = rows.collect();
-        sections.push(self.section("Local", "local", rows, new_branch, cx));
-
+        let mut rows = Vec::new();
+        let mut section = |title: &str, add, found: Vec<Row>| {
+            rows.push(Row::Title {
+                title: title.to_string(),
+                count: found.len(),
+                first: rows.is_empty(),
+                add,
+            });
+            rows.extend(found);
+        };
+        let local = (0..refs.local.len()).filter(|ix| matches(&refs.local[*ix].name));
+        section("Local", new_branch, local.map(Row::Local).collect());
         for remote in &refs.remotes {
-            let branches = refs.remote.iter().filter(|b| &b.remote == remote);
-            let rows = branches
-                .filter(|branch| matches(&branch.name))
-                .map(|branch| {
-                    let age = age(now - branch.time);
-                    self.item(
-                        format!("remote:{remote}/{}", branch.name),
-                        Selection::Remote(remote.clone(), branch.name.clone()),
-                        IconName::Cloud,
-                        palette.faint,
-                        &branch.name,
-                        format!("{remote}/{}, {age}", branch.name),
-                        age,
-                        cx,
-                    )
-                });
-            let rows: Vec<_> = rows.collect();
-            sections.push(self.section(remote, "remote", rows, None, cx));
+            let found = (0..refs.remote.len()).filter(|ix| {
+                let branch = &refs.remote[*ix];
+                &branch.remote == remote && matches(&branch.name)
+            });
+            section(remote, None, found.map(Row::Remote).collect());
         }
-
-        let tags = refs.tags.iter().filter(|tag| matches(&tag.name));
-        let rows = tags.map(|tag| {
-            let age = age(now - tag.time);
-            self.item(
-                format!("tag:{}", tag.name),
-                Selection::Tag(tag.name.clone()),
-                IconName::Tag,
-                palette.warning,
-                &tag.name,
-                format!("{}, {age}", tag.name),
-                age,
-                cx,
-            )
-        });
-        let rows: Vec<_> = rows.collect();
-        sections.push(self.section("Tags", "tags", rows, new_tag, cx));
+        let tags = (0..refs.tags.len()).filter(|ix| matches(&refs.tags[*ix].name));
+        section("Tags", new_tag, tags.map(Row::Tag).collect());
+        let sizes = rows.iter().map(|row| size(px(0.), row.height()));
+        let sizes = Rc::new(sizes.collect());
 
         v_flex()
             .flex_none()
@@ -124,27 +115,94 @@ impl MainWindow {
                 ),
             )
             .child(
-                v_flex()
+                div()
                     .id("refs")
+                    .role(Role::ListBox)
+                    .aria_label("Branches and tags")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .child(
-                        v_flex()
-                            .px(px(8.))
-                            .pb(px(8.))
-                            .gap(px(10.))
-                            .children(sections),
+                        // Only what is in view is drawn: there can be thousands.
+                        v_virtual_list(cx.entity(), "ref-rows", sizes, {
+                            move |this, range, _, cx| {
+                                let shown = rows[range].iter();
+                                shown.map(|row| this.row(row, &snapshot, now, cx)).collect()
+                            }
+                        })
+                        .track_scroll(&self.sidebar_scroll),
                     )
-                    .overflow_y_scrollbar(),
+                    .vertical_scrollbar(&self.sidebar_scroll),
             )
     }
 
-    fn section(
+    fn row(&self, row: &Row, snapshot: &Snapshot, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let palette = palette(cx);
+        let refs = &snapshot.refs;
+        let row = match row {
+            Row::Title {
+                title,
+                count,
+                first,
+                add,
+            } => self.title(title, *count, *first, add.clone(), cx),
+            Row::Local(ix) => {
+                let branch = &refs.local[*ix];
+                let note = note(branch, snapshot, now);
+                let current = if branch.current { ", current" } else { "" };
+                self.item(
+                    format!("branch:{}", branch.name),
+                    Selection::Branch(branch.name.clone()),
+                    IconName::GitBranch,
+                    match branch.current {
+                        true => palette.accent,
+                        false => palette.faint,
+                    },
+                    &branch.name,
+                    format!("{}{current}, {note}", branch.name),
+                    note,
+                    cx,
+                )
+            }
+            Row::Remote(ix) => {
+                let branch = &refs.remote[*ix];
+                let (remote, name) = (&branch.remote, &branch.name);
+                let age = age(now - branch.time);
+                self.item(
+                    format!("remote:{remote}/{name}"),
+                    Selection::Remote(remote.clone(), name.clone()),
+                    IconName::Cloud,
+                    palette.faint,
+                    name,
+                    format!("{remote}/{name}, {age}"),
+                    age,
+                    cx,
+                )
+            }
+            Row::Tag(ix) => {
+                let tag = &refs.tags[*ix];
+                let age = age(now - tag.time);
+                self.item(
+                    format!("tag:{}", tag.name),
+                    Selection::Tag(tag.name.clone()),
+                    IconName::Tag,
+                    palette.warning,
+                    &tag.name,
+                    format!("{}, {age}", tag.name),
+                    age,
+                    cx,
+                )
+            }
+        };
+        div().w_full().px(px(8.)).child(row).into_any_element()
+    }
+
+    fn title(
         &self,
         title: &str,
-        kind: &'static str,
-        rows: Vec<AnyElement>,
-        add: Option<(&'static str, &'static str, Dialog)>,
+        count: usize,
+        first: bool,
+        add: Add,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = palette(cx);
@@ -161,31 +219,22 @@ impl MainWindow {
                     this.run(Act::Open(dialog.clone()), window, cx);
                 }))
         });
-        v_flex()
+        h_flex()
+            .when(!first, |row| row.mt(GAP))
+            .h(TITLE)
+            .pl(px(8.))
+            .pr(px(4.))
+            .gap(px(6.))
+            .text_size(px(11.))
+            .text_color(palette.faint)
             .child(
-                h_flex()
-                    .h(px(26.))
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .gap(px(6.))
-                    .text_size(px(11.))
-                    .text_color(palette.faint)
-                    .child(
-                        div()
-                            .font_semibold()
-                            .text_color(palette.muted)
-                            .child(title.to_string()),
-                    )
-                    .child(div().flex_1().child(rows.len().to_string()))
-                    .children(add),
+                div()
+                    .font_semibold()
+                    .text_color(palette.muted)
+                    .child(title.to_string()),
             )
-            .child(
-                v_flex()
-                    .id(SharedString::from(format!("{kind}-{title}")))
-                    .role(Role::ListBox)
-                    .aria_label(title.to_string())
-                    .children(rows),
-            )
+            .child(div().flex_1().child(count.to_string()))
+            .children(add)
             .into_any_element()
     }
 

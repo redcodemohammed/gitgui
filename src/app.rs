@@ -9,9 +9,12 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::{AppContext, Context, EventEmitter, SharedString};
 
-use crate::git::actions::{self, publish_remote, unique_commits};
+use crate::git::actions::{self, Commits, left_behind, publish_remote, unique_commits};
 use crate::git::command::risk;
-use crate::git::conflict::{ConflictKind, Conflicted, Operation, conflicted, read_operation};
+use crate::git::conflict::{
+    ConflictKind, Conflicted, Merged, Operation, conflicted, fingerprint, mark_sizes, on_disk,
+    read_operation,
+};
 use crate::git::{
     Commit, Git, GitError, Head, Log, PAGE, Refs, Status, Stopper, ahead_behind, merged_into,
     read_log, read_refs, read_status,
@@ -55,6 +58,19 @@ pub struct Conflict {
     pub file: Conflicted,
     /// What is on disk, if it can be edited.
     pub text: Option<String>,
+    /// Tells whether the file on disk is another one now.
+    pub disk: Option<u64>,
+    /// How many characters its conflict marks have.
+    mark: usize,
+    /// Both whole versions, if they are needed to understand the marks.
+    versions: Option<[String; 2]>,
+}
+
+impl Conflict {
+    pub fn merged(&self) -> Option<Merged> {
+        let text = self.text.as_ref()?;
+        Some(Merged::read(text, self.mark, self.versions.as_ref()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,19 +176,46 @@ impl Snapshot {
 }
 
 fn read_conflicts(git: &Git) -> Result<Vec<Conflict>, GitError> {
-    let files = conflicted(git)?.into_iter();
-    Ok(files
-        .map(|mut file| {
-            let text = match file.kind {
-                ConflictKind::Text => std::fs::read_to_string(git.root().join(&file.path)).ok(),
-                _ => None,
-            };
-            if text.is_none() && file.kind == ConflictKind::Text {
-                file.kind = ConflictKind::Binary;
-            }
-            Conflict { file, text }
-        })
-        .collect())
+    let files = conflicted(git)?;
+    let paths: Vec<_> = files.iter().map(|file| file.path.as_path()).collect();
+    let marks = mark_sizes(git, &paths)?;
+    let read = |(mut file, mark): (Conflicted, usize)| {
+        let text = match file.kind {
+            ConflictKind::Text => std::fs::read_to_string(git.root().join(&file.path)).ok(),
+            _ => None,
+        };
+        if text.is_none() && file.kind == ConflictKind::Text {
+            file.kind = ConflictKind::Binary;
+        }
+        let disk = match &text {
+            Some(text) => Some(fingerprint(text.as_bytes())),
+            None => on_disk(git, &file.path),
+        };
+        // Usually there is one divider for each conflict.
+        let (open, divider) = (format!("{} ", "<".repeat(mark)), "=".repeat(mark));
+        let unclear = text.as_ref().is_some_and(|text| {
+            let dividers = text.lines().filter(|line| line.trim_end() == divider);
+            dividers.count() > text.lines().filter(|line| line.starts_with(&open)).count()
+        });
+        let versions = unclear.then(|| versions(git, &file)).flatten();
+        Conflict {
+            file,
+            text,
+            disk,
+            mark,
+            versions,
+        }
+    };
+    Ok(files.clone().into_iter().zip(marks).map(read).collect())
+}
+
+/// The whole versions of both sides.
+fn versions(git: &Git, file: &Conflicted) -> Option<[String; 2]> {
+    let read = |side: usize| {
+        let (_, object) = file.sides[side].as_ref()?;
+        String::from_utf8(git.read(&["cat-file", "blob", object]).ok()?).ok()
+    };
+    Some([read(0)?, read(1)?])
 }
 
 fn labels(refs: &Refs, head: &Head) -> HashMap<String, Vec<Label>> {
@@ -228,10 +271,9 @@ pub struct Problem {
 #[derive(Clone, Debug)]
 pub enum Question {
     /// A branch holds commits, by short hash and subject, that nothing else has.
-    DeleteBranch {
-        name: String,
-        commits: Vec<(String, String)>,
-    },
+    DeleteBranch { name: String, commits: Commits },
+    /// Nothing but the detached HEAD holds these commits.
+    Leave { to: Move, commits: Commits },
     /// A typed command can destroy work, for this reason.
     RunCommand { args: Vec<String>, reason: String },
     /// There is no token for the Gitea server.
@@ -239,6 +281,50 @@ pub enum Question {
 }
 
 impl EventEmitter<Question> for AppState {}
+
+/// Checking out something else.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Move {
+    Switch(String),
+    /// Follows a branch of a remote.
+    Track {
+        remote: String,
+        name: String,
+    },
+    Create {
+        name: String,
+        start: String,
+        /// The remote to publish to right away.
+        publish: Option<String>,
+    },
+}
+
+impl Move {
+    pub fn branch(&self) -> &str {
+        match self {
+            Move::Switch(name) | Move::Track { name, .. } | Move::Create { name, .. } => name,
+        }
+    }
+
+    fn run(&self, git: &Git) -> Result<(), GitError> {
+        match self {
+            Move::Switch(name) => actions::switch(git, name)?,
+            Move::Track { remote, name } => actions::track_remote(git, remote, name)?,
+            Move::Create {
+                name,
+                start,
+                publish,
+            } => {
+                let made = actions::create_branch(git, name, start, true)?;
+                match publish {
+                    Some(remote) => actions::publish(git, remote, name)?,
+                    None => made,
+                }
+            }
+        };
+        Ok(())
+    }
+}
 
 /// What a running command and the window tell each other.
 #[derive(Default)]
@@ -263,6 +349,8 @@ pub struct AppState {
     pub compare: Option<(String, (u32, u32))>,
     /// The change that is running now.
     pub busy: Option<SharedString>,
+    /// Ends it, unless it is a typed command.
+    stopper: Option<Stopper>,
     pub error: Option<Problem>,
     pub settings: Settings,
     /// What the command panel shows.
@@ -296,6 +384,7 @@ impl AppState {
             selection: None,
             compare: None,
             busy: None,
+            stopper: None,
             error: None,
             settings: Settings::load(&settings_file),
             transcript: Transcript::default(),
@@ -314,9 +403,14 @@ impl AppState {
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.busy.is_some() {
-            return;
+            self.fail(
+                "Another change is still running here. Stop it or wait until it ends, then open \
+                 the repository again.",
+            );
+            return cx.notify();
         }
         self.generation += 1;
+        self.loading_more = false;
         let generation = self.generation;
         let folder = path.clone();
         let server = self.settings.gitea.clone();
@@ -421,14 +515,22 @@ impl AppState {
         self.generation += 1;
         self.loading_more = false;
         let (count, server) = (self.count, self.settings.gitea.clone());
-        let run = cx.background_spawn(async move {
-            let result = job(&git);
+        let (worker, stopper) = git.stoppable();
+        self.stopper = Some(stopper);
+        // A remote can take forever to answer.
+        let run = gitea::elsewhere(move || {
+            let result = job(&worker);
             (result, Snapshot::read(&git, count, server))
         });
         cx.spawn(async move |this, cx| {
-            let (result, snapshot) = run.await;
+            let done = run.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
+                this.stopper = None;
+                let Some((result, snapshot)) = done else {
+                    this.fail("Something went wrong in this app. Refresh to see what was done.");
+                    return cx.notify();
+                };
                 let before = this.snapshot.clone();
                 this.show_result(snapshot, cx);
                 this.refresh_gitea(cx);
@@ -450,25 +552,67 @@ impl AppState {
         cx.notify();
     }
 
-    /// Deletes a branch, or asks first if that would lose commits.
-    pub fn delete_branch(&mut self, name: String, cx: &mut Context<Self>) {
+    /// Deletes a branch, or asks first if that would lose commits other than
+    /// these.
+    pub fn delete_branch(&mut self, name: String, accepted: Commits, cx: &mut Context<Self>) {
         let target = name.clone();
         self.act_then(
             format!("Deleting {name}…"),
             move |git| {
                 let commits = unique_commits(git, &target)?;
-                if commits.is_empty() {
+                if commits.is_empty() || commits == accepted {
                     actions::delete_branch(git, &target)?;
+                    return Ok(None);
                 }
-                Ok(commits)
+                Ok(Some(commits))
             },
             move |_, commits, cx| {
-                if let Some(commits) = commits.filter(|commits| !commits.is_empty()) {
+                if let Some(commits) = commits.flatten() {
                     cx.emit(Question::DeleteBranch { name, commits });
                 }
             },
             cx,
         );
+    }
+
+    /// Checks out something else, or asks first if that would leave commits
+    /// other than these on no branch.
+    pub fn go_to(&mut self, to: Move, accepted: Commits, cx: &mut Context<Self>) {
+        let (label, target) = match &to {
+            Move::Create { name, .. } => (format!("Creating {name}…"), to.clone()),
+            _ => (format!("Switching to {}…", to.branch()), to.clone()),
+        };
+        self.act_then(
+            label,
+            move |git| {
+                let next = match &target {
+                    Move::Create { start, .. } => Some(start.as_str()),
+                    _ => None,
+                };
+                let commits = left_behind(git, next)?;
+                if commits.is_empty() || commits == accepted {
+                    target.run(git)?;
+                    return Ok(None);
+                }
+                Ok(Some(commits))
+            },
+            move |this, commits, cx| {
+                let selection = Selection::Branch(to.branch().to_string());
+                match commits.flatten() {
+                    Some(commits) => cx.emit(Question::Leave { to, commits }),
+                    None => this.select_made(selection, cx),
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Selects something new. Creating can work and publishing after it fail.
+    fn select_made(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot.as_ref();
+        if snapshot.is_some_and(|now| now.contains(&selection)) {
+            self.select(selection, cx);
+        }
     }
 
     /// Runs a change, and selects what it made.
@@ -482,13 +626,7 @@ impl AppState {
         self.act_then(
             label,
             job,
-            move |this, _, cx| {
-                // Creating can work and publishing after it fail.
-                let snapshot = this.snapshot.as_ref();
-                if snapshot.is_some_and(|now| now.contains(&selection)) {
-                    this.select(selection, cx);
-                }
-            },
+            move |this, _, cx| this.select_made(selection, cx),
             cx,
         );
     }
@@ -585,7 +723,11 @@ impl AppState {
         self.command.is_some()
     }
 
-    pub fn stop_command(&mut self) {
+    /// Ends what is running, whether it was typed or not.
+    pub fn stop(&mut self) {
+        if let Some(stopper) = &self.stopper {
+            stopper.stop();
+        }
         if let Some(pipe) = &self.command {
             let mut pipe = lock(pipe);
             pipe.stop = true;
@@ -606,8 +748,10 @@ impl AppState {
         let Some(now) = self.snapshot.as_deref() else {
             return false;
         };
-        let same =
-            before.is_some_and(|old| !old.conflicts.is_empty() && old.operation == now.operation);
+        let same = before.is_some_and(|old| {
+            let operations = old.operation.as_ref().zip(now.operation.as_ref());
+            !old.conflicts.is_empty() && operations.is_some_and(|(old, now)| old.is_same_step(now))
+        });
         !now.conflicts.is_empty() && !same
     }
 

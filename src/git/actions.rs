@@ -59,20 +59,35 @@ pub fn set_upstream(git: &Git, branch: &str, upstream: Option<&str>) -> Done {
     }
 }
 
-/// Short hash and subject of the commits no other branch or tag holds.
-pub fn unique_commits(git: &Git, branch: &str) -> Result<Vec<(String, String)>, GitError> {
-    let text = git.read_text(&[
+/// Short hash and subject of commits.
+pub type Commits = Vec<(String, String)>;
+
+/// The commits no other branch or tag holds.
+pub fn unique_commits(git: &Git, branch: &str) -> Result<Commits, GitError> {
+    let exclude = format!("--exclude={}", escape_glob(branch));
+    commits_outside(git, &format!("refs/heads/{branch}"), &[&exclude])
+}
+
+/// The commits that are hard to find again after leaving a detached HEAD for
+/// `next`, which isn't known as a branch yet.
+pub fn left_behind(git: &Git, next: Option<&str>) -> Result<Commits, GitError> {
+    if git.read(&["symbolic-ref", "--quiet", "HEAD"]).is_ok() {
+        return Ok(Vec::new());
+    }
+    commits_outside(git, "HEAD", next.as_slice())
+}
+
+fn commits_outside(git: &Git, tip: &str, without: &[&str]) -> Result<Commits, GitError> {
+    let mut args = vec![
         "log",
         "--no-show-signature",
         "--format=%h%x1f%s",
-        &format!("refs/heads/{branch}"),
+        tip,
         "--not",
-        &format!("--exclude={}", escape_glob(branch)),
-        "--branches",
-        "--remotes",
-        "--tags",
-        "--",
-    ])?;
+    ];
+    args.extend(without);
+    args.extend(["--branches", "--remotes", "--tags", "--"]);
+    let text = git.read_text(&args)?;
     let commits = text.lines().filter_map(|line| line.split_once('\x1f'));
     Ok(commits
         .map(|(sha, subject)| (sha.to_string(), subject.to_string()))
@@ -108,7 +123,13 @@ pub fn create_tag(git: &Git, name: &str, target: &str, message: Option<&str>) ->
     }
 }
 
-pub fn delete_tag(git: &Git, name: &str) -> Done {
+/// Deletes a tag if it still is the one with this hash.
+pub fn delete_tag(git: &Git, name: &str, sha: &str) -> Done {
+    if git.read_text(&["rev-parse", "--verify", &format!("refs/tags/{name}")])? != sha {
+        return Err(refused(format!(
+            "{name} changed after you were asked, so it was not deleted."
+        )));
+    }
     git.write(&["tag", "-d", name])
 }
 
@@ -117,8 +138,9 @@ pub fn push_tag(git: &Git, remote: &str, name: &str) -> Done {
     git.write(&["push", remote, &format!("{tag}:{tag}")])
 }
 
-pub fn delete_remote_tag(git: &Git, remote: &str, name: &str) -> Done {
-    git.write(&["push", remote, "--delete", &format!("refs/tags/{name}")])
+/// Deletes a tag on the remote if it is the one with this hash.
+pub fn delete_remote_tag(git: &Git, remote: &str, name: &str, sha: &str) -> Done {
+    delete_on(git, remote, &format!("refs/tags/{name}"), name, sha)
 }
 
 pub fn fetch(git: &Git) -> Done {
@@ -145,8 +167,34 @@ pub fn push_branch(git: &Git, remote: &str, branch: &str) -> Done {
     git.write(&["push", remote, &format!("{branch}:{branch}")])
 }
 
-pub fn delete_remote_branch(git: &Git, remote: &str, name: &str) -> Done {
-    git.write(&["push", remote, "--delete", &format!("refs/heads/{name}")])
+/// Deletes a branch on the remote if it still is at this commit.
+pub fn delete_remote_branch(git: &Git, remote: &str, name: &str, sha: &str) -> Done {
+    delete_on(git, remote, &format!("refs/heads/{name}"), name, sha)
+}
+
+fn delete_on(git: &Git, remote: &str, full: &str, name: &str, sha: &str) -> Done {
+    // The remote compares by itself, so nothing can come in between.
+    let lease = format!("--force-with-lease={full}:{sha}");
+    git.write(&["push", &lease, remote, "--delete", full])
+        .map_err(|error| {
+            let there = git.read_text(&["ls-remote", remote, full]);
+            let there = there.unwrap_or_default();
+            if there.is_empty() || there.starts_with(sha) {
+                return error;
+            }
+            refused(format!(
+                "{name} changed on {remote} and isn't what is shown here any more, so it was not \
+                 deleted. Fetch to see what is there now."
+            ))
+        })
+}
+
+fn refused(message: String) -> GitError {
+    GitError::Failed {
+        args: Vec::new(),
+        code: 1,
+        message,
+    }
 }
 
 /// Where a branch without an upstream would go. `None` when it isn't clear.

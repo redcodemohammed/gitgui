@@ -416,3 +416,37 @@ fn abort_restores_the_branch() {
     );
     assert_eq!(operation(&repo), None);
 }
+
+#[test]
+fn a_damaged_placeholder_is_still_unresolved() {
+    let mut merged = Merged::parse("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\n");
+    let whole = merged.text().to_string();
+    merged.set_text(&whole[1..]);
+    assert_eq!(merged.unresolved(), 1);
+    merged.set_text(&whole.replace("<<<<<<< Conflict 1 of 1: ", ""));
+    assert_eq!(merged.unresolved(), 1);
+    merged.set_text("typed\n");
+    assert_eq!(merged.unresolved(), 0);
+}
+
+#[test]
+fn resolves_submodules() {
+    let ids = [1, 2, 3].map(|n| n.to_string().repeat(40));
+    let repo = TestRepo::new();
+    let point = |id: &str| {
+        let info = format!("160000,{id},sub dir");
+        repo.git(&["update-index", "--add", "--cacheinfo", &info]);
+        repo.git(&["commit", "-q", "-m", "sub"]);
+    };
+    point(&ids[0]);
+    repo.git(&["switch", "-q", "-c", "x"]);
+    point(&ids[1]);
+    repo.git(&["switch", "-q", "main"]);
+    point(&ids[2]);
+    assert!(!repo.try_git(&["merge", "x"]));
+    let file = only(&repo);
+    assert_eq!(file.kind, ConflictKind::Binary);
+    resolve_side(&repo.open(), &file, Choice::Theirs).unwrap();
+    let index = repo.git(&["ls-files", "--stage"]);
+    assert_eq!(index, format!("160000 {} 0\tsub dir", ids[1]));
+}

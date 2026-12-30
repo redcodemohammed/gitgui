@@ -15,8 +15,9 @@ use gpui_kit::*;
 
 use super::theme::{MONO, palette};
 use super::window::short;
-use crate::app::{AppState, Selection, Snapshot};
-use crate::git::{actions, ahead_behind};
+use crate::app::{AppState, Move, Selection, Snapshot};
+use crate::git::actions::{self, Commits};
+use crate::git::ahead_behind;
 use crate::transcript::command_line;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +44,12 @@ pub enum Dialog {
     /// With the commits, by short hash and subject, that would be lost.
     DeleteBranch {
         branch: String,
-        commits: Vec<(String, String)>,
+        commits: Commits,
+    },
+    /// With the commits that would be on no branch.
+    Leave {
+        to: Move,
+        commits: Commits,
     },
     DeleteRemoteBranch {
         remote: String,
@@ -288,6 +294,7 @@ impl ActionDialog {
             Dialog::Rename { branch } => format!("Rename {branch}"),
             Dialog::Upstream { branch } => format!("Upstream of {branch}"),
             Dialog::DeleteBranch { branch, .. } => format!("Delete {branch}?"),
+            Dialog::Leave { .. } => "Leave these commits?".into(),
             Dialog::DeleteRemoteBranch { remote, name } => format!("Delete {name} on {remote}?"),
             Dialog::DeleteTag { name, remote: None } => format!("Delete tag {name}?"),
             Dialog::DeleteTag {
@@ -406,11 +413,19 @@ impl ActionDialog {
         match self.dialog.clone() {
             Dialog::NewBranch { start } => {
                 let (start, switch) = (choice.unwrap_or(start), self.switch_now);
+                if switch {
+                    let to = Move::Create {
+                        name,
+                        start,
+                        publish: remote,
+                    };
+                    return state.go_to(to, Vec::new(), cx);
+                }
                 let made = Selection::Branch(name.clone());
                 state.act_and_select(
                     format!("Creating {name}…"),
                     move |git| {
-                        let made = actions::create_branch(git, &name, &start, switch)?;
+                        let made = actions::create_branch(git, &name, &start, false)?;
                         match remote {
                             Some(remote) => actions::publish(git, &remote, &name),
                             None => Ok(made),
@@ -465,25 +480,45 @@ impl ActionDialog {
                     cx,
                 );
             }
-            Dialog::DeleteBranch { branch, .. } => state.act(
-                format!("Deleting {branch}…"),
-                move |git| actions::delete_branch(git, &branch),
-                cx,
-            ),
-            Dialog::DeleteRemoteBranch { remote, name } => state.act(
-                format!("Deleting {name} on {remote}…"),
-                move |git| actions::delete_remote_branch(git, &remote, &name),
-                cx,
-            ),
-            Dialog::DeleteTag { name, remote } => state.act(
-                format!("Deleting {name}…"),
-                move |git| match remote {
-                    Some(remote) => actions::delete_remote_tag(git, &remote, &name),
-                    None => actions::delete_tag(git, &name),
-                },
-                cx,
-            ),
+            Dialog::DeleteBranch { branch, commits } => state.delete_branch(branch, commits, cx),
+            Dialog::Leave { to, commits } => state.go_to(to, commits, cx),
+            Dialog::DeleteRemoteBranch { remote, name } => {
+                let Some(sha) = self.doomed() else { return };
+                state.act(
+                    format!("Deleting {name} on {remote}…"),
+                    move |git| actions::delete_remote_branch(git, &remote, &name, &sha),
+                    cx,
+                );
+            }
+            Dialog::DeleteTag { name, remote } => {
+                let Some(sha) = self.doomed() else { return };
+                state.act(
+                    format!("Deleting {name}…"),
+                    move |git| match remote {
+                        Some(remote) => actions::delete_remote_tag(git, &remote, &name, &sha),
+                        None => actions::delete_tag(git, &name, &sha),
+                    },
+                    cx,
+                );
+            }
             Dialog::RunCommand { args, .. } => state.run_command(args, cx),
+        }
+    }
+
+    /// What the remote branch or tag to delete was when the question came up.
+    fn doomed(&self) -> Option<String> {
+        let refs = &self.snapshot.refs;
+        match &self.dialog {
+            Dialog::DeleteRemoteBranch { remote, name } => {
+                let mut all = refs.remote.iter();
+                let found = all.find(|it| &it.remote == remote && &it.name == name)?;
+                Some(found.sha.clone())
+            }
+            Dialog::DeleteTag { name, .. } => {
+                let found = refs.tags.iter().find(|tag| &tag.name == name)?;
+                Some(found.sha.clone())
+            }
+            _ => None,
         }
     }
 
@@ -519,6 +554,16 @@ impl ActionDialog {
                 let count = commits(lost.len() as u32);
                 format!(
                     "This branch has {count} that {exist} nowhere else. {they} merged or published."
+                )
+            }
+            Dialog::Leave { to, commits: left } => {
+                let (count, they) = match left.len() {
+                    1 => ("1 commit is".to_string(), "it is"),
+                    count => (format!("{count} commits are"), "they are"),
+                };
+                format!(
+                    "{count} on no branch or tag. After switching to {}, {they} hard to find again.",
+                    to.branch()
                 )
             }
             Dialog::DeleteRemoteBranch { remote, .. } => {
@@ -557,6 +602,9 @@ impl ActionDialog {
                     }
                 })
             }
+            Dialog::Leave { .. } => {
+                Some("To keep them, cancel and create a branch at the current commit first.")
+            }
             _ => None,
         }
     }
@@ -568,16 +616,23 @@ impl ActionDialog {
             Dialog::Rebase { .. } => format!("git rebase {}", choice?),
             Dialog::DeleteBranch { branch, .. } => format!("git branch -D {branch}"),
             Dialog::DeleteRemoteBranch { remote, name } => {
-                format!("git push {remote} --delete refs/heads/{name}")
+                let full = format!("refs/heads/{name}");
+                self.remote_delete(remote, &full)?
             }
             Dialog::DeleteTag { name, remote: None } => format!("git tag -d {name}"),
             Dialog::DeleteTag {
                 name,
                 remote: Some(remote),
-            } => format!("git push {remote} --delete refs/tags/{name}"),
+            } => self.remote_delete(remote, &format!("refs/tags/{name}"))?,
             Dialog::RunCommand { args, .. } => command_line(args),
             _ => return None,
         })
+    }
+
+    fn remote_delete(&self, remote: &str, full: &str) -> Option<String> {
+        let sha = self.doomed()?;
+        let lease = format!("--force-with-lease={full}:{}", short(&sha));
+        Some(format!("git push {lease} {remote} --delete {full}"))
     }
 
     fn button(&self) -> (String, bool) {
@@ -589,6 +644,7 @@ impl ActionDialog {
             Dialog::Rename { .. } => ("Rename branch".into(), false),
             Dialog::Upstream { .. } => ("Set upstream".into(), false),
             Dialog::DeleteBranch { .. } => ("Delete branch".into(), true),
+            Dialog::Leave { .. } => ("Switch anyway".into(), true),
             Dialog::DeleteRemoteBranch { remote, .. } => (format!("Delete on {remote}"), true),
             Dialog::DeleteTag { remote: None, .. } => ("Delete tag".into(), true),
             Dialog::DeleteTag {
@@ -686,7 +742,9 @@ impl Render for ActionDialog {
             matches!(self.dialog, Dialog::NewTag { .. }),
         );
         let lost = match &self.dialog {
-            Dialog::DeleteBranch { commits, .. } => commits.as_slice(),
+            Dialog::DeleteBranch { commits, .. } | Dialog::Leave { commits, .. } => {
+                commits.as_slice()
+            }
             _ => &[],
         };
         let (button, danger) = self.button();

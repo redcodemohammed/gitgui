@@ -165,3 +165,25 @@ fn a_second_command_waits_for_the_first(cx: &mut TestAppContext) {
     assert!(ui.shows(cx, "branch:first"));
     assert!(!ui.shows(cx, "branch:second"));
 }
+
+#[gpui_kit::test]
+fn a_stalled_fetch_can_be_stopped(cx: &mut TestAppContext) {
+    let (repo, _bare) = TestRepo::with_remote();
+    repo.git(&["config", "remote.origin.uploadpack", "sleep 4; false"]);
+    let ui = Ui::open(cx, &repo);
+    ui.with(cx, |window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.click("fetch", cx);
+    });
+    cx.run_until_parked();
+    assert!(ui.shows(cx, "stop"));
+    let start = Instant::now();
+    ui.with(cx, |window, cx| {
+        use gpui_kit::test::TestWindowExt;
+        window.click("stop", cx);
+    });
+    ui.settle(cx);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(ui.label(cx, "error"), "Stopped.");
+    assert!(ui.shows(cx, "run"));
+}

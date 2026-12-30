@@ -116,3 +116,19 @@ fn a_deleted_folder_is_not_blamed_on_git() {
         Err(GitError::NotARepository(_))
     ));
 }
+
+#[test]
+fn a_second_stop_ends_a_command_that_ignores_the_first() {
+    let repo = TestRepo::new();
+    let nap = "!trap '' TERM; echo on; sleep 5 & wait; sleep 5";
+    repo.git(&["config", "alias.nap", nap]);
+    let mut running = repo.open().spawn(&["nap".to_string()]).unwrap();
+    running
+        .chunks()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let stopper = running.stopper();
+    stopper.stop();
+    stopper.stop();
+    within(2, move || running.wait());
+}

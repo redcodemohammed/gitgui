@@ -58,9 +58,20 @@ impl Ui {
         self.settle(cx);
     }
 
-    /// Lets background work finish and draws the result.
+    /// Lets background work finish and draws the result. Doesn't wait for
+    /// typed commands.
     pub fn settle(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
+        for _ in 0..5000 {
+            let changing = self.state.read_with(cx, |state, _| {
+                state.busy.is_some() && !state.command_running()
+            });
+            if !changing {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+        }
         self.with(cx, |_, _| ());
     }
 

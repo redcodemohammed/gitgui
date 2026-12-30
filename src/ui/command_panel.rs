@@ -130,19 +130,17 @@ impl MainWindow {
     pub(super) fn command_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let state = self.state.read(cx);
-        let (running, busy) = (state.command_running(), state.busy.is_some());
-        let button = match running {
+        let button = match state.busy.is_some() {
             true => Button::new("stop")
                 .small()
                 .label("Stop")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |state, _| state.stop_command());
+                    this.state.update(cx, |state, _| state.stop());
                 })),
             false => Button::new("run")
                 .small()
                 .label("Run")
                 .child(Kbd::label("↵"))
-                .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.submit_command(window, cx))),
         };
         v_flex()

@@ -13,7 +13,7 @@ use super::dialogs::{self, Dialog};
 use super::gitea::{bases, open_new_pull};
 use super::theme::{ghost, icon, palette};
 use super::window::{MainWindow, short};
-use crate::app::{Access, AppState, Selection, Snapshot};
+use crate::app::{Access, AppState, Move, Selection, Snapshot};
 use crate::git::{Track, actions};
 
 #[derive(Clone, Debug)]
@@ -116,7 +116,7 @@ pub(super) fn items(state: &AppState, selection: &Selection) -> Vec<Vec<Item>> {
 fn pull_item(state: &AppState, snapshot: &Snapshot, selection: &Selection) -> Option<Item> {
     let gitea = state.gitea.as_ref()?;
     let on_server = match selection {
-        Selection::Branch(name) => gitea.head(snapshot, name).is_some(),
+        Selection::Branch(name) => gitea.name_there(snapshot, name).is_some(),
         Selection::Remote(remote, _) => *remote == gitea.remote,
         _ => false,
     };
@@ -368,15 +368,11 @@ impl MainWindow {
         match act {
             Act::Switch(name) => self.switch_to(name, cx),
             Act::Track(remote, name) => state.update(cx, |state, cx| {
-                let made = Selection::Branch(name.clone());
-                state.act_and_select(
-                    format!("Switching to {name}…"),
-                    move |git| actions::track_remote(git, &remote, &name),
-                    made,
-                    cx,
-                );
+                state.go_to(Move::Track { remote, name }, Vec::new(), cx);
             }),
-            Act::DeleteBranch(name) => state.update(cx, |state, cx| state.delete_branch(name, cx)),
+            Act::DeleteBranch(name) => state.update(cx, |state, cx| {
+                state.delete_branch(name, Vec::new(), cx);
+            }),
             Act::PushTag(remote, name) => state.update(cx, |state, cx| {
                 state.act(
                     format!("Pushing {name}…"),
@@ -392,15 +388,7 @@ impl MainWindow {
 
     pub(super) fn switch_to(&mut self, name: String, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            state.act_and_select(
-                format!("Switching to {name}…"),
-                {
-                    let name = name.clone();
-                    move |git| actions::switch(git, &name)
-                },
-                Selection::Branch(name),
-                cx,
-            );
+            state.go_to(Move::Switch(name), Vec::new(), cx);
         });
     }
 

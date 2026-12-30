@@ -341,3 +341,107 @@ fn a_new_repository_offers_only_what_works(cx: &mut TestAppContext) {
     }
     assert!(ui.disabled(cx, "push"));
 }
+
+#[gpui_kit::test]
+fn a_branch_that_grew_while_asking_is_asked_about_again(cx: &mut TestAppContext) {
+    let repo = two_branches();
+    let ui = Ui::open(cx, &repo);
+    ui.click(cx, "branch:other");
+    ui.press(cx, "delete");
+    repo.git(&["switch", "-q", "other"]);
+    repo.commit("c", "1", "came later");
+    repo.git(&["switch", "-q", "main"]);
+    ui.click(cx, "submit");
+    assert_eq!(branches(&repo), "main\nother");
+    assert!(ui.label(cx, "dialog-list").contains("came later"));
+    ui.click(cx, "submit");
+    assert_eq!(branches(&repo), "main");
+}
+
+#[gpui_kit::test]
+fn a_remote_branch_with_newer_commits_is_not_deleted(cx: &mut TestAppContext) {
+    let (repo, bare) = TestRepo::with_remote();
+    repo.git(&["push", "-q", "origin", "main:extra"]);
+    repo.git(&["fetch", "-q"]);
+    let ui = Ui::open(cx, &repo);
+    let colleague = TestRepo::clone_of(bare.path());
+    colleague.commit("new", "1", "just pushed");
+    colleague.git(&["push", "-q", "origin", "HEAD:extra"]);
+    ui.click(cx, "remote:origin/extra");
+    ui.press(cx, "delete");
+    ui.click(cx, "submit");
+    let error = ui.label(cx, "error");
+    assert!(error.contains("changed on origin"), "{error}");
+    let there = repo.git(&["ls-remote", "origin", "refs/heads/extra"]);
+    assert!(there.starts_with(&colleague.git(&["rev-parse", "HEAD"])));
+}
+
+#[gpui_kit::test]
+fn a_tag_that_moved_while_asking_is_not_deleted(cx: &mut TestAppContext) {
+    let (repo, _bare) = TestRepo::with_remote();
+    repo.git(&["tag", "-a", "-m", "one", "v1"]);
+    repo.git(&["push", "-q", "origin", "v1"]);
+    let ui = Ui::open(cx, &repo);
+    let remote = || repo.git(&["ls-remote", "origin", "refs/tags/v1"]);
+    for (button, name) in [("do:delete", "here"), ("do:delete-remote", "origin")] {
+        ui.press(cx, "ctrl-r");
+        ui.click(cx, "tag:v1");
+        ui.click(cx, button);
+        repo.git(&["tag", "-f", "-a", "-m", name, "v1"]);
+        if name == "origin" {
+            repo.git(&["push", "-q", "-f", "origin", "v1"]);
+        }
+        ui.click(cx, "submit");
+        assert!(ui.label(cx, "error").contains("changed"), "{name}");
+        assert_eq!(repo.git(&["tag"]), "v1");
+        assert!(!remote().is_empty());
+    }
+    ui.press(cx, "ctrl-r");
+    ui.click(cx, "do:delete-remote");
+    ui.click(cx, "submit");
+    assert!(remote().is_empty());
+    ui.click(cx, "do:delete");
+    ui.click(cx, "submit");
+    assert_eq!(repo.git(&["tag"]), "");
+}
+
+#[gpui_kit::test]
+fn leaving_commits_on_no_branch_asks_first(cx: &mut TestAppContext) {
+    let (repo, _bare) = TestRepo::with_remote();
+    repo.git(&["push", "-q", "origin", "main:extra"]);
+    repo.git(&["fetch", "-q"]);
+    repo.git(&["switch", "-q", "--detach"]);
+    let lost = repo.commit("b", "1", "on no branch");
+    let head = || repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::open(cx, &repo);
+    for row in ["branch:main", "remote:origin/extra"] {
+        ui.click(cx, row);
+        ui.press(cx, "enter");
+        assert!(ui.label(cx, "dialog-list").contains("on no branch"));
+        ui.click(cx, "cancel");
+        assert_eq!(head(), lost, "{row}");
+    }
+    // A new branch somewhere else leaves them too, one right here doesn't.
+    ui.click(cx, "branch:main");
+    ui.press(cx, "n");
+    ui.type_text(cx, "elsewhere");
+    ui.press(cx, "enter");
+    assert!(ui.label(cx, "dialog-list").contains("on no branch"));
+    assert_eq!(head(), lost);
+    ui.click(cx, "submit");
+    assert_eq!(repo.git(&["branch", "--show-current"]), "elsewhere");
+    assert_eq!(ui.selected(cx, "branch:elsewhere"), Some(true));
+
+    repo.git(&["switch", "-q", "--detach", &lost]);
+    ui.press(cx, "ctrl-r");
+    ui.click(cx, &format!("commit:{lost}"));
+    ui.press(cx, "n");
+    ui.type_text(cx, "kept");
+    ui.press(cx, "enter");
+    assert!(!ui.shows(cx, "dialog"));
+    assert_eq!(repo.git(&["branch", "--show-current"]), "kept");
+    ui.click(cx, "branch:main");
+    ui.press(cx, "enter");
+    assert!(!ui.shows(cx, "dialog"));
+    assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+}

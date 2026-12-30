@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{self, Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -15,6 +15,8 @@ const NO_EDITOR: &str = "echo 'This command needs an editor. Add a message with 
 #[derive(Clone, Debug)]
 pub struct Git {
     root: PathBuf,
+    /// Ends the commands of this copy.
+    stopper: Option<Stopper>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,6 +36,8 @@ pub enum GitError {
         code: i32,
         message: String,
     },
+    /// Ended by a [`Stopper`].
+    Stopped,
     Io(io::Error),
 }
 
@@ -60,6 +64,7 @@ impl fmt::Display for GitError {
                 write!(f, "git {name} failed with code {code}.")
             }
             GitError::Failed { message, .. } => write!(f, "{message}"),
+            GitError::Stopped => write!(f, "Stopped."),
             GitError::Io(error) => write!(f, "{error}"),
         }
     }
@@ -81,6 +86,7 @@ impl Git {
         }
         let here = Git {
             root: path.to_path_buf(),
+            stopper: None,
         };
         match here.read(&["rev-parse", "--is-bare-repository"]) {
             Ok(out) if out.starts_with(b"true") => {
@@ -95,7 +101,18 @@ impl Git {
         let root = here.read(&["rev-parse", "--show-toplevel"])?;
         Ok(Git {
             root: path_from(root.strip_suffix(b"\n").unwrap_or(&root)),
+            stopper: None,
         })
+    }
+
+    /// A copy whose commands all end when the stopper is used.
+    pub fn stoppable(&self) -> (Git, Stopper) {
+        let stopper = Stopper::default();
+        let git = Git {
+            root: self.root.clone(),
+            stopper: Some(stopper.clone()),
+        };
+        (git, stopper)
     }
 
     pub fn root(&self) -> &Path {
@@ -109,7 +126,7 @@ impl Git {
             .env("LC_ALL", "C")
             .arg("--no-optional-locks")
             .args(args);
-        let out = command.output().map_err(|error| self.start_error(error))?;
+        let out = self.output(command)?;
         if out.status.success() {
             return Ok(out.stdout);
         }
@@ -138,7 +155,7 @@ impl Git {
     ) -> Result<Output, GitError> {
         let mut command = self.command();
         command.env("GIT_EDITOR", editor).args(args);
-        let out = command.output().map_err(|error| self.start_error(error))?;
+        let out = self.output(command)?;
         if out.status.success() {
             return Ok(Output {
                 stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -151,6 +168,32 @@ impl Git {
             code: code(out.status),
             message: message(&out.stdout, &out.stderr),
         })
+    }
+
+    fn output(&self, mut command: Command) -> Result<process::Output, GitError> {
+        let Some(stopper) = &self.stopper else {
+            return command.output().map_err(|error| self.start_error(error));
+        };
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = {
+            // Held until the group is known, so that a stop can't miss it.
+            let mut group = lock(&stopper.0);
+            if group.stops > 0 {
+                return Err(GitError::Stopped);
+            }
+            let child = command.spawn().map_err(|error| self.start_error(error))?;
+            group.id = Some(child.id() as i32);
+            child
+        };
+        let out = child.wait_with_output();
+        let mut group = lock(&stopper.0);
+        // The id may be reused from here on, so it must not be signalled again.
+        group.id = None;
+        let out = out?;
+        if group.stops > 0 && !out.status.success() {
+            return Err(GitError::Stopped);
+        }
+        Ok(out)
     }
 
     /// Starts a command whose output can be followed and which can be stopped.
@@ -167,9 +210,10 @@ impl Git {
             follow(child.stderr.take(), sender),
         ];
         Ok(Running {
-            stopper: Stopper {
-                group: Arc::new(Mutex::new(Some(child.id() as i32))),
-            },
+            stopper: Stopper(Arc::new(Mutex::new(Group {
+                id: Some(child.id() as i32),
+                stops: 0,
+            }))),
             child,
             chunks: Some(chunks),
             readers,
@@ -231,22 +275,35 @@ impl Running {
         }
         let status = self.child.wait();
         // The id may be reused from here on, so it must not be signalled again.
-        *lock(&self.stopper.group) = None;
+        lock(&self.stopper.0).id = None;
         status.map_or(-1, code)
     }
 }
 
-#[derive(Clone)]
-pub struct Stopper {
-    group: Arc<Mutex<Option<i32>>>,
+#[derive(Clone, Debug, Default)]
+pub struct Stopper(Arc<Mutex<Group>>);
+
+/// The processes of a command.
+#[derive(Debug, Default)]
+struct Group {
+    id: Option<i32>,
+    /// How often they were told to stop.
+    stops: u32,
 }
 
 impl Stopper {
-    /// Ends the command and everything it started.
+    /// Ends the command and everything it started. The first time asks, so
+    /// that git can clean up. After that nothing can hold out.
     pub fn stop(&self) {
-        if let Some(group) = *lock(&self.group) {
+        let mut group = lock(&self.0);
+        group.stops += 1;
+        let signal = match group.stops {
+            1 => libc::SIGTERM,
+            _ => libc::SIGKILL,
+        };
+        if let Some(id) = group.id {
             unsafe {
-                libc::kill(-group, libc::SIGTERM);
+                libc::kill(-id, signal);
             }
         }
     }

@@ -303,7 +303,7 @@ fn a_deleted_file_can_be_kept_or_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn abort_asks_when_work_would_be_lost(cx: &mut TestAppContext) {
+fn abort_asks_first(cx: &mut TestAppContext) {
     let repo = merging(&["a"]);
     let ui = Ui::open(cx, &repo);
     assert_eq!(ui.label(cx, "abort"), "Abort merge");
@@ -316,14 +316,6 @@ fn abort_asks_when_work_would_be_lost(cx: &mut TestAppContext) {
     ui.click(cx, "submit");
     assert!(!ui.shows(cx, "resolver"));
     assert_eq!(repo.read("a"), sides("ours"));
-
-    // With nothing done yet there is nothing to lose.
-    assert!(!repo.try_git(&["merge", "feature"]));
-    ui.press(cx, "ctrl-r");
-    assert_eq!(ui.label(cx, "conflict:0"), "Conflict 1 of 2, Not resolved");
-    ui.click(cx, "abort");
-    assert!(!ui.shows(cx, "dialog"));
-    assert!(!ui.shows(cx, "resolver"));
 }
 
 #[gpui_kit::test]
@@ -416,4 +408,169 @@ fn j_and_k_move_between_conflicts(cx: &mut TestAppContext) {
     }
     type_at_end(&ui, cx, "jk");
     assert!(result(&ui, cx).ends_with("jk"));
+}
+
+#[gpui_kit::test]
+fn abort_asks_about_fixes_from_before_a_restart(cx: &mut TestAppContext) {
+    let repo = merging(&["a", "b"]);
+    repo.write("a", "fixed\n");
+    repo.git(&["add", "a"]);
+    let ui = Ui::open(cx, &repo);
+    ui.click(cx, "abort");
+    assert!(ui.shows(cx, "dialog"));
+    assert_eq!(repo.read("a"), "fixed\n");
+}
+
+#[gpui_kit::test]
+fn abort_asks_about_commits_already_picked(cx: &mut TestAppContext) {
+    let repo = diverged(&["a", "b"]);
+    assert!(!repo.try_git(&["cherry-pick", "feature~1", "feature"]));
+    let ui = Ui::open(cx, &repo);
+    ui.click(cx, "use-theirs:0");
+    ui.click(cx, "use-theirs:1");
+    ui.click(cx, "mark-resolved");
+    ui.click(cx, "continue");
+    assert!(ui.shows(cx, "file:b"));
+    ui.click(cx, "abort");
+    assert!(ui.shows(cx, "dialog"));
+    let subject = repo.git(&["log", "-1", "--format=%s"]);
+    assert_eq!(subject, "feature changes a");
+}
+
+#[gpui_kit::test]
+fn edits_survive_a_branch_moving_elsewhere(cx: &mut TestAppContext) {
+    let repo = merging(&["a"]);
+    let ui = Ui::open(cx, &repo);
+    type_at_end(&ui, cx, "typed");
+    repo.git(&["branch", "-m", "feature", "renamed"]);
+    ui.press(cx, "ctrl-r");
+    assert_eq!(ui.label(cx, "resolver"), "Merging renamed into main");
+    assert!(result(&ui, cx).ends_with("typed"));
+}
+
+#[gpui_kit::test]
+fn edits_survive_a_side_taken_in_a_terminal(cx: &mut TestAppContext) {
+    let repo = merging(&["a"]);
+    let ui = Ui::open(cx, &repo);
+    type_at_end(&ui, cx, "typed");
+    repo.git(&["checkout", "--ours", "a"]);
+    ui.press(cx, "ctrl-r");
+    assert!(ui.shows(cx, "changed-on-disk"));
+    assert!(result(&ui, cx).ends_with("typed"));
+    ui.click(cx, "use-disk");
+    assert!(ui.shows(cx, "keep-ours"));
+}
+
+#[gpui_kit::test]
+fn edits_can_replace_a_side_taken_in_a_terminal(cx: &mut TestAppContext) {
+    let repo = merging(&["a"]);
+    let ui = Ui::open(cx, &repo);
+    ui.click(cx, "use-ours:0");
+    ui.click(cx, "use-theirs:1");
+    repo.git(&["checkout", "--ours", "a"]);
+    ui.press(cx, "ctrl-r");
+    ui.click(cx, "keep-mine");
+    ui.click(cx, "mark-resolved");
+    assert_eq!(repo.read("a"), format!("top ours\n{SAME}end theirs\n"));
+    assert_eq!(ui.label(cx, "file:a"), "a, Resolved");
+}
+
+#[gpui_kit::test]
+fn keeping_a_side_asks_if_the_file_was_changed_elsewhere(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a", b"caf\xe9\n", "base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.commit("a", b"caf\xe9 theirs\n", "theirs");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("a", b"caf\xe9 ours\n", "ours");
+    assert!(!repo.try_git(&["merge", "feature"]));
+    let ui = Ui::open(cx, &repo);
+    let by_hand = b"caf\xe9 ours and theirs\n";
+    repo.write("a", by_hand);
+    ui.press(cx, "ctrl-r");
+    ui.click(cx, "keep-ours");
+    assert!(ui.shows(cx, "dialog"));
+    let disk = || std::fs::read(repo.path().join("a")).unwrap();
+    assert_eq!(disk(), by_hand);
+    ui.click(cx, "submit");
+    assert_eq!(disk(), b"caf\xe9 ours\n");
+}
+
+#[gpui_kit::test]
+fn a_heading_underlined_like_a_divider_stays_whole(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let text = |middle: &str| format!("start\n{middle}end\n");
+    let ours = text("License\n=======\nOur terms\n");
+    let theirs = text("Their terms\n");
+    repo.commit("a", text("Terms\n"), "base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.commit("a", &theirs, "theirs");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("a", &ours, "ours");
+    assert!(!repo.try_git(&["merge", "feature"]));
+    let ui = Ui::open(cx, &repo);
+    ui.click(cx, "use-ours:0");
+    assert_eq!(result(&ui, cx), ours);
+    ui.click(cx, "use-theirs:0");
+    assert_eq!(result(&ui, cx), theirs);
+}
+
+#[gpui_kit::test]
+fn longer_conflict_marks_are_recognised(cx: &mut TestAppContext) {
+    let repo = diverged(&["a"]);
+    repo.write(".git/info/attributes", "a conflict-marker-size=10\n");
+    assert!(!repo.try_git(&["merge", "feature"]));
+    let ui = Ui::open(cx, &repo);
+    assert_eq!(ui.label(cx, "file:a"), "a, 2 conflicts");
+    assert_eq!(ui.label(cx, "ours:0"), "Ours main\ntop ours");
+}
+
+#[gpui_kit::test]
+fn skipping_asks_when_uncommitted_changes_would_go(cx: &mut TestAppContext) {
+    let repo = diverged(&["a", "b"]);
+    assert!(!repo.try_git(&["rebase", "feature"]));
+    let ui = Ui::open(cx, &repo);
+    ui.click(cx, "use-ours:0");
+    ui.click(cx, "use-ours:1");
+    ui.click(cx, "mark-resolved");
+    repo.write("b", "mine\n");
+    ui.press(cx, "ctrl-r");
+    ui.click(cx, "skip");
+    assert!(ui.shows(cx, "dialog"));
+    assert_eq!(repo.read("b"), "mine\n");
+    ui.click(cx, "submit");
+    assert!(ui.shows(cx, "file:b"));
+}
+
+#[gpui_kit::test]
+fn a_step_committed_by_hand_is_not_offered_for_skipping(cx: &mut TestAppContext) {
+    let repo = diverged(&["a", "b"]);
+    assert!(!repo.try_git(&["cherry-pick", "feature~1", "feature"]));
+    repo.commit("a", "both\n", "by hand");
+    let ui = Ui::open(cx, &repo);
+    assert!(ui.shows(cx, "continue"));
+    assert!(!ui.shows(cx, "skip"));
+}
+
+#[gpui_kit::test]
+fn only_conflicts_in_view_are_drawn(cx: &mut TestAppContext) {
+    let lines = |who: &str| {
+        let part = |n: usize| format!("{who} {n}\n{SAME}");
+        (0..60).map(part).collect::<String>()
+    };
+    let repo = TestRepo::new();
+    repo.commit("a", lines("base"), "base");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.commit("a", lines("theirs"), "theirs");
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("a", lines("ours"), "ours");
+    assert!(!repo.try_git(&["merge", "feature"]));
+    let ui = Ui::open(cx, &repo);
+    assert!(ui.shows(cx, "conflict:0"));
+    assert!(!ui.shows(cx, "conflict:59"));
+    for _ in 0..59 {
+        ui.press(cx, "j");
+    }
+    assert!(ui.shows(cx, "conflict:59"));
+    assert!(!ui.shows(cx, "conflict:0"));
 }

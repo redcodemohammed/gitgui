@@ -146,10 +146,11 @@ fn deleting_a_tag_leaves_the_remote_tag() {
     let git = repo.open();
     create_tag(&git, "v1", "HEAD", None).unwrap();
     push_tag(&git, "origin", "v1").unwrap();
-    delete_tag(&git, "v1").unwrap();
+    let sha = repo.git(&["rev-parse", "v1"]);
+    delete_tag(&git, "v1", &sha).unwrap();
     assert_eq!(repo.git(&["tag"]), "");
     assert_eq!(run(bare.path(), &["tag"]), "v1");
-    delete_remote_tag(&git, "origin", "v1").unwrap();
+    delete_remote_tag(&git, "origin", "v1", &sha).unwrap();
     assert_eq!(run(bare.path(), &["tag"]), "");
 }
 
@@ -161,7 +162,7 @@ fn publish_sets_the_upstream() {
     publish(&git, "origin", "x").unwrap();
     assert_eq!(upstream(&repo, "x").as_deref(), Some("origin/x"));
     assert!(run(bare.path(), &["branch"]).contains('x'));
-    delete_remote_branch(&git, "origin", "x").unwrap();
+    delete_remote_branch(&git, "origin", "x", &repo.git(&["rev-parse", "x"])).unwrap();
     assert!(!run(bare.path(), &["branch"]).contains('x'));
 }
 
@@ -227,7 +228,13 @@ fn a_branch_and_tag_with_the_same_name_stay_separate() {
     rebase(&git, "same").unwrap();
     assert_eq!(repo.git(&["rev-parse", "from-tag"]), new);
     switch(&git, "main").unwrap();
-    delete_remote_tag(&git, "origin", "same").unwrap();
+    delete_remote_tag(
+        &git,
+        "origin",
+        "same",
+        &repo.git(&["rev-parse", "refs/tags/same"]),
+    )
+    .unwrap();
     assert!(run(bare.path(), &["branch"]).contains("same"));
     delete_branch(&git, "same").unwrap();
     assert_eq!(repo.git(&["tag"]), "copy\nsame");

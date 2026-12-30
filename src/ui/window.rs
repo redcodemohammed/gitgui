@@ -76,6 +76,7 @@ pub struct MainWindow {
     pub(super) filter: Entity<InputState>,
     pub(super) focus: FocusHandle,
     pub(super) graph_scroll: UniformListScrollHandle,
+    pub(super) sidebar_scroll: VirtualListScrollHandle,
     pub(super) command: CommandPanel,
     resolver: Entity<Resolver>,
     /// Whether the resolver is in place of the graph.
@@ -104,6 +105,7 @@ impl MainWindow {
                         branch: name,
                         commits,
                     },
+                    Question::Leave { to, commits } => Dialog::Leave { to, commits },
                     Question::RunCommand { args, reason } => Dialog::RunCommand { args, reason },
                 };
                 dialogs::open(dialog, this.state.clone(), window, cx);
@@ -147,6 +149,7 @@ impl MainWindow {
             filter,
             focus,
             graph_scroll: UniformListScrollHandle::new(),
+            sidebar_scroll: VirtualListScrollHandle::new(),
             command,
             scrolled_to: None,
             _subscriptions: subscriptions,

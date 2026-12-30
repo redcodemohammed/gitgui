@@ -1,7 +1,8 @@
 //! Merges, rebases, cherry-picks and reverts that stopped, and the files to fix.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,9 @@ pub enum OperationKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operation {
     pub kind: OperationKind,
+    /// What is being applied. Stays the same until the next step, whatever
+    /// happens to branches in the meantime. Empty between two steps.
+    pub id: String,
     /// What each side of a conflict is called.
     pub ours: String,
     pub theirs: String,
@@ -28,6 +32,13 @@ pub struct Operation {
     pub step: Option<(u32, u32)>,
     /// Subject of the commit being applied.
     pub subject: String,
+}
+
+impl Operation {
+    /// Whether this is the same step of the same operation.
+    pub fn is_same_step(&self, other: &Operation) -> bool {
+        (self.kind, &self.id, self.step) == (other.kind, &other.id, other.step)
+    }
 }
 
 pub fn read_operation(git: &Git) -> Result<Option<Operation>, GitError> {
@@ -45,12 +56,24 @@ pub fn read_operation(git: &Git) -> Result<Option<Operation>, GitError> {
         "REVERT_HEAD",
         "--git-path",
         "sequencer",
+        "--git-path",
+        "REBASE_HEAD",
     ])?;
     let paths: Vec<PathBuf> = paths
         .split(|byte| *byte == b'\n')
         .map(|path| git.root().join(path_from(path)))
         .collect();
-    let [merge, rebase, apply, pick, revert, sequencer, ..] = paths.as_slice() else {
+    let [
+        merge,
+        rebase,
+        apply,
+        pick,
+        revert,
+        sequencer,
+        rebase_head,
+        ..,
+    ] = paths.as_slice()
+    else {
         return Ok(None);
     };
     let read = |path: &Path| {
@@ -76,15 +99,17 @@ pub fn read_operation(git: &Git) -> Result<Option<Operation>, GitError> {
         };
         return Ok(Some(Operation {
             kind: OperationKind::Rebase,
+            id: format!("{onto} {}", read(rebase_head).unwrap_or_default()),
             ours: name_of(git, &onto, None),
             theirs,
             step: number(now).zip(number(last)),
             subject: subject(git, "REBASE_HEAD"),
         }));
     }
-    let simple = |kind, theirs, subject| {
+    let simple = |kind, id, theirs, subject| {
         Ok(Some(Operation {
             kind,
+            id,
             ours: ours()?,
             theirs,
             step: None,
@@ -93,15 +118,18 @@ pub fn read_operation(git: &Git) -> Result<Option<Operation>, GitError> {
     };
     if let Some(sha) = read(merge) {
         let theirs = name_of(git, &sha, Some(&ours()?));
-        return simple(OperationKind::Merge, theirs, subject(git, &sha));
+        let subject = subject(git, &sha);
+        return simple(OperationKind::Merge, sha, theirs, subject);
     }
     if let Some(sha) = read(pick) {
         let theirs = short(git, &sha);
-        return simple(OperationKind::CherryPick, theirs, subject(git, &sha));
+        let subject = subject(git, &sha);
+        return simple(OperationKind::CherryPick, sha, theirs, subject);
     }
     if let Some(sha) = read(revert) {
         let theirs = format!("before {}", short(git, &sha));
-        return simple(OperationKind::Revert, theirs, subject(git, &sha));
+        let subject = subject(git, &sha);
+        return simple(OperationKind::Revert, sha, theirs, subject);
     }
     // Between two commits of a longer cherry-pick or revert.
     if let Some(next) = read(&sequencer.join("todo")) {
@@ -109,13 +137,14 @@ pub fn read_operation(git: &Git) -> Result<Option<Operation>, GitError> {
             true => OperationKind::Revert,
             false => OperationKind::CherryPick,
         };
-        return simple(kind, "next commit".into(), String::new());
+        return simple(kind, String::new(), "next commit".into(), String::new());
     }
     if git.read(&["ls-files", "--unmerged", "-z"])?.is_empty() {
         return Ok(None);
     }
     simple(
         OperationKind::Other,
+        String::new(),
         "incoming changes".into(),
         String::new(),
     )
@@ -180,7 +209,7 @@ pub struct Conflicted {
     pub path: PathBuf,
     pub kind: ConflictKind,
     /// Mode and object of our side and their side, where the file exists.
-    sides: [Option<(String, String)>; 2],
+    pub(crate) sides: [Option<(String, String)>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,6 +299,40 @@ pub enum Choice {
     Both,
 }
 
+/// Tells contents apart.
+pub fn fingerprint(content: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What is on disk. `None` if there is no file.
+pub fn on_disk(git: &Git, path: &Path) -> Option<u64> {
+    let full = git.root().join(path);
+    // A link counts as what it says, as in git.
+    if let Ok(target) = fs::read_link(&full) {
+        return Some(fingerprint(target.as_os_str().as_encoded_bytes()));
+    }
+    Some(fingerprint(&fs::read(&full).ok()?))
+}
+
+/// How many characters git's conflict marks have in each file.
+pub fn mark_sizes(git: &Git, paths: &[&Path]) -> Result<Vec<usize>, GitError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = ["check-attr", "-z", "conflict-marker-size", "--"]
+        .map(OsStr::new)
+        .to_vec();
+    args.extend(paths.iter().map(|path| path.as_os_str()));
+    let out = git.read(&args)?;
+    // Path, attribute, value, and so on.
+    let values = out.split(|byte| *byte == 0).skip(2).step_by(3);
+    let size = |value: &[u8]| std::str::from_utf8(value).ok()?.parse().ok();
+    let size = |value| size(value).filter(|size| *size > 0).unwrap_or(MARK);
+    Ok(values.map(size).collect())
+}
+
 /// Writes the finished text and marks the file resolved.
 pub fn resolve_text(git: &Git, path: &Path, text: &str) -> Result<(), GitError> {
     fs::write(git.root().join(path), text)?;
@@ -293,8 +356,10 @@ pub fn resolve_side(git: &Git, file: &Conflicted, choice: Choice) -> Result<(), 
         None => on_path(git, &["rm", "--quiet", "--force"], &file.path),
         // A submodule has no content here, only the commit it points at.
         Some((mode, object)) if mode == "160000" => {
-            let info = format!("{mode},{object}");
-            on_path(git, &["update-index", "--cacheinfo", &info], &file.path)
+            let mut info = OsString::from(format!("{mode},{object},"));
+            info.push(&file.path);
+            let command = ["update-index", "--cacheinfo"].map(OsStr::new);
+            git.write(&[&command[..], &[&info]].concat()).map(drop)
         }
         Some(_) => {
             on_path(git, &["checkout", flag], &file.path)?;
@@ -306,12 +371,14 @@ pub fn resolve_side(git: &Git, file: &Conflicted, choice: Choice) -> Result<(), 
 fn on_path(git: &Git, command: &[&str], path: &Path) -> Result<(), GitError> {
     let mut args = vec![OsStr::new("--literal-pathspecs")];
     args.extend(command.iter().map(OsStr::new));
-    if command[0] != "update-index" {
-        args.push(OsStr::new("--"));
-    }
+    args.push(OsStr::new("--"));
     args.push(path.as_os_str());
     git.write(&args).map(drop)
 }
+
+/// How many characters a conflict mark has, unless attributes say otherwise.
+const MARK: usize = 7;
+const TODO: &str = "choose a side above, or type here";
 
 /// The two versions of one conflict.
 #[derive(Clone, Debug, PartialEq)]
@@ -327,22 +394,33 @@ pub struct Merged {
     pub blocks: Vec<Block>,
     text: String,
     regions: Vec<Range<usize>>,
+    /// Whether each conflict is resolved.
+    resolved: Vec<bool>,
     line_end: &'static str,
 }
 
 impl Merged {
     pub fn parse(text: &str) -> Merged {
+        Merged::read(text, MARK, None)
+    }
+
+    /// Finds conflicts whose marks have `size` characters. The whole versions
+    /// tell marks from lines that look like them.
+    pub fn read(text: &str, size: usize, sides: Option<&[String; 2]>) -> Merged {
+        let sides = sides.map(|sides| sides.each_ref().map(|side| comparable(side)));
         let mut merged = Merged {
             blocks: Vec::new(),
             text: String::new(),
             regions: Vec::new(),
+            resolved: Vec::new(),
             line_end: if text.contains("\r\n") { "\r\n" } else { "\n" },
         };
         // Plain text, then a block, and so on. The placeholders need the total.
         let mut plain = vec![String::new()];
         let mut rest = text;
         while let Some(line) = rest.split_inclusive('\n').next() {
-            let parsed = is_mark(line, '<').then(|| read_block(&rest[line.len()..]));
+            let parsed = is_mark(line, '<', size)
+                .then(|| read_block(&rest[line.len()..], size, sides.as_ref()));
             if let Some(Some((block, length))) = parsed {
                 merged.blocks.push(block);
                 plain.push(String::new());
@@ -362,6 +440,7 @@ impl Merged {
             }
             merged.text += part;
         }
+        merged.check();
         merged
     }
 
@@ -379,16 +458,24 @@ impl Merged {
         self.text[..self.regions[block].start].matches('\n').count()
     }
 
+    /// The lines of every conflict now.
+    pub fn lines(&self) -> Vec<Range<usize>> {
+        let (mut line, mut at) = (0, 0);
+        let lines = self.regions.iter().map(|region| {
+            line += self.text[at..region.start].matches('\n').count();
+            at = region.start;
+            line..line + self.text[region.clone()].lines().count()
+        });
+        lines.collect()
+    }
+
     fn mark(&self, block: usize) -> String {
         format!("<<<<<<< Conflict {} of {}", block + 1, self.blocks.len())
     }
 
     fn placeholder(&self, block: usize) -> String {
         let mark = self.mark(block);
-        format!(
-            "{mark}: choose a side above, or type here >>>>>>>{}",
-            self.line_end
-        )
+        format!("{mark}: {TODO} >>>>>>>{}", self.line_end)
     }
 
     fn version(&self, block: usize, choice: Choice) -> String {
@@ -422,16 +509,39 @@ impl Merged {
             region.start = region.start - old.len() + text.len();
             region.end = region.end - old.len() + text.len();
         }
+        self.check();
     }
 
     pub fn unresolved(&self) -> usize {
-        (0..self.blocks.len())
-            .filter(|block| !self.is_resolved(*block))
-            .count()
+        self.resolved.iter().filter(|resolved| !**resolved).count()
     }
 
     pub fn is_resolved(&self, block: usize) -> bool {
-        !self.text.contains(&format!("{}:", self.mark(block)))
+        self.resolved[block]
+    }
+
+    /// Finds the placeholders that are left. One may have been moved, or
+    /// damaged by a slip of the keyboard.
+    fn check(&mut self) {
+        let left = |block| {
+            let now = &self.text[self.range(block)];
+            let mark = self.mark(block);
+            let named = mark.trim_start_matches(['<', ' ']);
+            (now.contains(TODO) || now.contains(&format!("{named}:")))
+                && self.chosen(block).is_none()
+        };
+        let mut resolved: Vec<_> = (0..self.blocks.len()).map(|block| !left(block)).collect();
+        for (at, start) in self.text.match_indices("<<<<<<< Conflict ") {
+            let rest = &self.text[at + start.len()..];
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+            let block = rest[..end].parse::<usize>().unwrap_or(0).wrapping_sub(1);
+            if block < resolved.len()
+                && rest[end..].starts_with(&format!(" of {}:", resolved.len()))
+            {
+                resolved[block] = false;
+            }
+        }
+        self.resolved = resolved;
     }
 
     /// Takes over a text edited by hand, and moves the conflicts along.
@@ -466,32 +576,63 @@ impl Merged {
             floor = region.end;
         }
         self.text = text.to_string();
+        self.check();
     }
 }
 
-/// Seven of `mark`, then a blank or the end of the line.
-fn is_mark(line: &str, mark: char) -> bool {
+/// `size` times `mark`, then a blank or the end of the line.
+fn is_mark(line: &str, mark: char, size: usize) -> bool {
     let line = line.trim_end_matches(['\r', '\n']);
     let rest = line.trim_start_matches(mark);
-    line.len() - rest.len() == 7 && (rest.is_empty() || rest.starts_with(' '))
+    line.len() - rest.len() == size && (rest.is_empty() || rest.starts_with(' '))
 }
 
 /// Reads up to the closing mark, and returns how long that was.
-fn read_block(text: &str) -> Option<(Block, usize)> {
-    let (mut ours, mut theirs) = (String::new(), String::new());
+fn read_block(text: &str, size: usize, sides: Option<&[String; 2]>) -> Option<(Block, usize)> {
     let mut length = 0;
-    let mut part = '<';
-    for line in text.split_inclusive('\n') {
+    let mut lines = Vec::new();
+    // Where their version may start, and the common one that git may show.
+    let (mut dividers, mut base) = (Vec::new(), None);
+    loop {
+        let line = text[length..].split_inclusive('\n').next()?;
         length += line.len();
-        let is_divider = is_mark(line, '=') && line.trim_end().len() == 7;
-        match part {
-            '<' if is_mark(line, '|') => part = '|',
-            '<' | '|' if is_divider => part = '=',
-            '<' => ours.push_str(line),
-            '|' => {}
-            _ if is_mark(line, '>') => return Some((Block { ours, theirs }, length)),
-            _ => theirs.push_str(line),
+        if is_mark(line, '>', size) && !dividers.is_empty() {
+            break;
         }
+        if is_mark(line, '=', size) && line.trim_end().len() == size {
+            dividers.push(lines.len());
+        } else if base.is_none() && dividers.is_empty() && is_mark(line, '|', size) {
+            base = Some(lines.len());
+        }
+        lines.push(line);
     }
-    None
+    let split = |divider: usize| Block {
+        ours: lines[..base.unwrap_or(divider)].concat(),
+        theirs: lines[divider + 1..].concat(),
+    };
+    // Underlined headings look like dividers.
+    let fits = |block: &Block| {
+        sides.is_some_and(|[ours, theirs]| {
+            ours.contains(&comparable(&block.ours)) && theirs.contains(&comparable(&block.theirs))
+        })
+    };
+    let first = split(dividers[0]);
+    if dividers.len() == 1 || fits(&first) {
+        return Some((first, length));
+    }
+    let right = dividers[1..]
+        .iter()
+        .map(|divider| split(*divider))
+        .find(fits);
+    Some((right.unwrap_or(first), length))
+}
+
+/// Whole lines only, whatever they end with.
+fn comparable(text: &str) -> String {
+    let end = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("\n{}{end}", text.replace('\r', ""))
 }

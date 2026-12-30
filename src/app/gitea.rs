@@ -121,8 +121,8 @@ impl GiteaState {
     /// Open pull requests from this branch, the newest first.
     pub fn pulls_from(&self, snapshot: &Snapshot, selection: &Selection) -> Vec<&Pull> {
         let name = match selection {
-            Selection::Branch(name) => match self.head(snapshot, name) {
-                Some(head) => head.name,
+            Selection::Branch(name) => match self.name_there(snapshot, name) {
+                Some(name) => name.to_string(),
                 None => return Vec::new(),
             },
             Selection::Remote(remote, name) if *remote == self.remote => name.clone(),
@@ -137,37 +137,61 @@ impl GiteaState {
         pulls
     }
 
-    /// Where a local branch is on the server.
-    pub fn head(&self, snapshot: &Snapshot, branch: &str) -> Option<Head> {
+    /// What a local branch is called on the server, or would be. `None` if it
+    /// belongs to another remote.
+    pub fn name_there<'a>(&self, snapshot: &'a Snapshot, branch: &str) -> Option<&'a str> {
         let refs = &snapshot.refs;
         let local = refs.local.iter().find(|it| it.name == branch)?;
-        let there = |name: &str| {
-            let mut all = refs.remote.iter();
-            all.any(|it| it.remote == self.remote && it.name == name)
+        let own = Some(local.name.as_str());
+        let Some(upstream) = &local.upstream else {
+            return own;
         };
-        let upstream = local.upstream.as_deref();
-        let own = upstream
-            .and_then(|it| it.strip_prefix(&self.remote)?.strip_prefix('/'))
-            .filter(|name| there(name));
-        if let Some(name) = own {
-            let unpushed = match local.track {
-                Track::Diverged { ahead, .. } => ahead,
-                _ => 0,
-            };
+        let on_remote = |remote: &str| upstream.strip_prefix(remote)?.strip_prefix('/');
+        let Some(name) = on_remote(&self.remote) else {
+            // Something of that name here would be somebody else's branch.
+            let same_name = |remote: &String| on_remote(remote) == own;
+            return own.filter(|_| !refs.remotes.iter().any(same_name));
+        };
+        // It may follow the branch it was started from, to be merged there.
+        let is_main = refs
+            .main
+            .as_ref()
+            .is_some_and(|main| [name, upstream.as_str()].contains(&main.name.as_str()));
+        let taken = refs.local.iter().any(|it| it.name == name);
+        let known = self.tip_there(snapshot, branch).is_some();
+        match is_main || taken || known || self.tip_there(snapshot, name).is_none() {
+            true => own,
+            false => Some(name),
+        }
+    }
+
+    /// The commit a branch is at on the server.
+    fn tip_there<'a>(&self, snapshot: &'a Snapshot, name: &str) -> Option<&'a str> {
+        let mut all = snapshot.refs.remote.iter();
+        let found = all.find(|it| it.remote == self.remote && it.name == name)?;
+        Some(&found.sha)
+    }
+
+    /// Where a local branch is on the server.
+    pub fn head(&self, snapshot: &Snapshot, branch: &str) -> Option<Head> {
+        let name = self.name_there(snapshot, branch)?;
+        let local = snapshot.refs.local.iter().find(|it| it.name == branch)?;
+        let Some(there) = self.tip_there(snapshot, name) else {
             return Some(Head {
                 name: name.into(),
-                publish: None,
-                unpushed,
+                publish: Some(Publish {
+                    branch: branch.into(),
+                    follow: matches!(local.track, Track::None | Track::Gone),
+                }),
+                unpushed: 0,
             });
-        }
-        let publish = Publish {
-            branch: branch.into(),
-            follow: matches!(local.track, Track::None | Track::Gone),
         };
+        let commits = &snapshot.log.commits;
+        let [here, there] = [&local.sha, there].map(|tip| pushed(commits, &[tip.to_string()]));
         Some(Head {
-            name: branch.into(),
-            publish: (!there(branch)).then_some(publish),
-            unpushed: 0,
+            name: name.into(),
+            publish: None,
+            unpushed: here.difference(&there).count() as u32,
         })
     }
 }

@@ -36,6 +36,8 @@ pub struct RemoteBranch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tag {
     pub name: String,
+    /// What the tag itself is: its own object if it is annotated.
+    pub sha: String,
     pub commit: String,
     pub annotated: bool,
     pub time: i64,
@@ -106,6 +108,7 @@ pub fn read_refs(git: &Git) -> Result<Refs, GitError> {
         } else if let Some(name) = full.strip_prefix("refs/tags/") {
             refs.tags.push(Tag {
                 name: name.to_string(),
+                sha: sha.to_string(),
                 commit: if peeled.is_empty() { sha } else { peeled }.to_string(),
                 annotated: !peeled.is_empty(),
                 time,

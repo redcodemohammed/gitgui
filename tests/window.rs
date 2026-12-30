@@ -168,3 +168,64 @@ fn loads_older_commits_near_the_end(cx: &mut TestAppContext) {
     ui.settle(cx);
     assert_eq!(count(cx), 1100);
 }
+
+#[gpui_kit::test]
+fn only_tags_in_view_are_drawn(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let sha = repo.commit("a", "1", "one");
+    let tag = |n: usize| format!("{sha} refs/tags/t{n:03}\n");
+    let packed: String = (0..300).map(tag).collect();
+    let packed = format!("# pack-refs with: peeled fully-peeled sorted \n{packed}");
+    repo.write(".git/packed-refs", packed);
+    let ui = Ui::open(cx, &repo);
+    assert!(ui.shows(cx, "tag:t000"));
+    assert!(!ui.shows(cx, "tag:t299"));
+    ui.press(cx, "/");
+    ui.type_text(cx, "t299");
+    assert!(ui.shows(cx, "tag:t299"));
+}
+
+#[gpui_kit::test]
+fn opening_another_repository_during_a_change_says_why_not(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a", "1", "one");
+    let ui = Ui::open(cx, &repo);
+    ui.state.update(cx, |state, cx| {
+        state.act("Fetching…", |git| git.write(&["status"]), cx);
+        state.open("/somewhere".into(), cx);
+        let error = state.error.as_ref().unwrap();
+        assert!(error.message.contains("still running"), "{error:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn older_commits_load_after_changing_repositories_midway(cx: &mut TestAppContext) {
+    let long = TestRepo::new();
+    let commit = |n: usize| {
+        let who = format!("committer A <a@example.com> {} +0000", 1_700_000_000 + n);
+        format!("commit refs/heads/main\n{who}\ndata 1\nx\n")
+    };
+    let stream: String = (0..1200).map(commit).collect();
+    long.write("stream", stream);
+    let file = long.path().join("stream").display().to_string();
+    let import = format!("alias.load=!git fast-import --quiet < '{file}'");
+    long.git(&["-c", &import, "load"]);
+    let other = TestRepo::new();
+    other.commit("a", "1", "one");
+    let ui = Ui::open(cx, &long);
+    let commits = |cx: &mut TestAppContext| {
+        ui.state.read_with(cx, |state, _| {
+            state.snapshot.as_ref().unwrap().log.commits.len()
+        })
+    };
+    assert_eq!(commits(cx), 1000);
+    ui.state.update(cx, |state, cx| {
+        state.load_more(cx);
+        state.open(other.path(), cx);
+    });
+    ui.settle(cx);
+    ui.open_path(cx, long.path());
+    ui.state.update(cx, |state, cx| state.load_more(cx));
+    ui.settle(cx);
+    assert_eq!(commits(cx), 1200);
+}

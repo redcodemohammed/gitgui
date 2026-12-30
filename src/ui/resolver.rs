@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -21,11 +21,11 @@ use gpui_kit::*;
 use super::dialogs;
 use super::theme::{MONO, icon, palette};
 use crate::app::{AppState, Conflict, Snapshot};
-use crate::git::GitError;
 use crate::git::conflict::{
     Choice, ConflictKind, Conflicted, Merged, Operation, OperationKind, abort_operation,
-    continue_operation, resolve_side, resolve_text, skip_operation,
+    continue_operation, fingerprint, on_disk, resolve_side, resolve_text, skip_operation,
 };
+use crate::git::{Git, GitError};
 
 /// Lines of one side shown before the rest are only counted.
 const SHOWN: usize = 200;
@@ -41,7 +41,10 @@ pub struct Resolver {
     current: usize,
     /// The conflict that J and K are at.
     block: usize,
-    scroll: ScrollHandle,
+    /// The conflicts of the file. Only those in view are drawn.
+    list: ListState,
+    /// The file the list was made for.
+    listed: Option<EntityId>,
 }
 
 struct File {
@@ -49,6 +52,9 @@ struct File {
     text: Option<Text>,
     /// Git no longer lists it as conflicted.
     resolved: bool,
+    /// What was on disk when it was first shown, and last.
+    first: Option<u64>,
+    disk: Option<u64>,
 }
 
 /// A file that is fixed by choosing sides and editing.
@@ -57,13 +63,13 @@ struct Text {
     editor: Entity<EditorState>,
     marks: Marks,
     /// What is on disk, as far as we know.
-    disk: String,
+    disk: Option<u64>,
     /// The result as it was loaded or last saved.
     saved: String,
     /// What is being written now.
     saving: Option<String>,
     /// Someone else changed the file after it was edited here.
-    newer: Option<String>,
+    newer: Option<Conflict>,
     _subscription: Subscription,
 }
 
@@ -102,13 +108,9 @@ type Mark = (Range<usize>, bool);
 
 impl Marks {
     fn update(&self, merged: &Merged) {
-        let rows = |block| {
-            let range = merged.range(block);
-            let lines = merged.text()[range].lines().count();
-            let first = merged.line(block);
-            (first..first + lines, merged.is_resolved(block))
-        };
-        *self.0.borrow_mut() = (0..merged.blocks.len()).map(rows).collect();
+        let rows = merged.lines().into_iter().enumerate();
+        let rows = rows.map(|(block, lines)| (lines, merged.is_resolved(block)));
+        *self.0.borrow_mut() = rows.collect();
     }
 }
 
@@ -146,7 +148,8 @@ impl Resolver {
             files: Vec::new(),
             current: 0,
             block: 0,
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            listed: None,
         }
     }
 
@@ -171,8 +174,15 @@ impl Resolver {
         let step = state.git.as_ref().map(|git| git.root().to_path_buf());
         let snapshot = state.snapshot.clone();
         let step = step.zip(snapshot.as_ref().and_then(|now| now.operation.clone()));
-        if step != self.step {
-            self.step = step;
+        let same_step = match (&step, &self.step) {
+            (Some((root, now)), Some((old_root, then))) => {
+                root == old_root && now.is_same_step(then)
+            }
+            (now, then) => now.is_none() && then.is_none(),
+        };
+        // Its branches may be called something else now.
+        self.step = step;
+        if !same_step {
             self.files.clear();
             self.show_file(0, cx);
         }
@@ -192,7 +202,7 @@ impl Resolver {
             if let Some(text) = &mut file.text {
                 match text.saving.take() {
                     Some(saved) if !failed => {
-                        text.disk = saved.clone();
+                        text.disk = Some(fingerprint(saved.as_bytes()));
                         text.saved = saved;
                         text.newer = None;
                     }
@@ -225,40 +235,45 @@ impl Resolver {
     fn take(&mut self, conflict: &Conflict, window: &mut Window, cx: &mut Context<Self>) {
         let path = &conflict.file.path;
         let known = self.files.iter().position(|it| &it.conflict.path == path);
-        if let Some(file) = known.map(|at| &mut self.files[at])
-            && !file.resolved
-            && file.conflict == conflict.file
-        {
-            match (&mut file.text, &conflict.text) {
-                (Some(text), Some(disk)) => {
-                    text.saving = None;
-                    if text.disk == *disk {
-                        text.newer = None;
-                        return;
-                    }
-                    if text.edited() {
-                        text.newer = Some(disk.clone());
-                        return;
-                    }
+        if let Some(file) = known.map(|at| &mut self.files[at]) {
+            if let Some(text) = &mut file.text {
+                text.saving = None;
+                let same = text.disk == conflict.disk;
+                if same || text.edited() {
+                    text.newer = (!same).then(|| conflict.clone());
+                    file.resolved = false;
+                    return;
                 }
-                (None, None) => return,
-                _ => {}
+            } else if !file.resolved && file.conflict == conflict.file {
+                file.disk = conflict.disk;
+                return;
             }
         }
-        let text = conflict.text.as_ref();
-        let file = File {
-            conflict: conflict.file.clone(),
-            text: text.map(|text| self.load(text, window, cx)),
-            resolved: false,
-        };
+        let file = self.load_file(conflict, window, cx);
         match known {
             Some(at) => self.files[at] = file,
             None => self.files.push(file),
         }
     }
 
-    fn load(&self, disk: &str, window: &mut Window, cx: &mut Context<Self>) -> Text {
-        let merged = Merged::parse(disk);
+    fn load_file(&self, conflict: &Conflict, window: &mut Window, cx: &mut Context<Self>) -> File {
+        let merged = conflict.merged();
+        File {
+            conflict: conflict.file.clone(),
+            text: merged.map(|merged| self.load(merged, conflict.disk, window, cx)),
+            resolved: false,
+            first: conflict.disk,
+            disk: conflict.disk,
+        }
+    }
+
+    fn load(
+        &self,
+        merged: Merged,
+        disk: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Text {
         let marks = Marks::default();
         marks.update(&merged);
         let editor = cx.new(|cx| {
@@ -286,7 +301,7 @@ impl Resolver {
             merged,
             editor,
             marks,
-            disk: disk.to_string(),
+            disk,
             saving: None,
             newer: None,
             _subscription: subscription,
@@ -296,7 +311,7 @@ impl Resolver {
     fn show_file(&mut self, file: usize, cx: &mut Context<Self>) {
         self.current = file;
         self.block = 0;
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.listed = None;
         cx.notify();
     }
 
@@ -314,7 +329,10 @@ impl Resolver {
             false => self.block.saturating_sub(1),
         };
         self.go_to(next, cx);
-        self.scroll.scroll_to_top_of_item(next);
+        self.list.scroll_to(ListOffset {
+            item_ix: next,
+            offset_in_item: px(0.),
+        });
     }
 
     /// Shows a conflict in the result too.
@@ -388,23 +406,13 @@ impl Resolver {
         let (path, Some(text)) = (file.conflict.path.clone(), &mut file.text) else {
             return;
         };
-        let (disk, new) = (text.disk.clone(), text.merged.text().to_string());
+        let (disk, new) = (text.disk, text.merged.text().to_string());
         text.saving = Some(new.clone());
         self.state.update(cx, |state, cx| {
             state.act(
                 format!("Saving {}…", path.display()),
                 move |git| {
-                    let now = std::fs::read(git.root().join(&path)).unwrap_or_default();
-                    if now != disk.as_bytes() {
-                        return Err(GitError::Failed {
-                            args: Vec::new(),
-                            code: 1,
-                            message: format!(
-                                "{} changed on disk, so it was not overwritten.",
-                                path.display()
-                            ),
-                        });
-                    }
+                    unchanged(git, &path, disk)?;
                     resolve_text(git, &path, &new)
                 },
                 cx,
@@ -418,30 +426,75 @@ impl Resolver {
         let Some(text) = file.and_then(|file| file.text.as_mut()) else {
             return;
         };
-        let Some(disk) = text.newer.take() else {
+        let Some(newer) = text.newer.take() else {
             return;
         };
-        text.disk = disk.clone();
+        text.disk = newer.disk;
         if !keep_mine {
-            let text = self.load(&disk, window, cx);
-            self.files[self.current].text = Some(text);
-            self.block = 0;
+            self.files[self.current] = self.load_file(&newer, window, cx);
+            self.show_file(self.current, cx);
         }
         cx.notify();
     }
 
-    fn keep(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    /// Keeps one version, unless that would overwrite something else.
+    fn keep(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.files.get(self.current) else {
             return;
         };
-        let file = file.conflict.clone();
-        self.state.update(cx, |state, cx| {
-            state.act(
-                format!("Resolving {}…", file.path.display()),
-                move |git| resolve_side(git, &file, choice),
-                cx,
-            );
-        });
+        let (conflict, disk) = (file.conflict.clone(), file.disk);
+        let path = conflict.path.display().to_string();
+        let changed = file.disk != file.first;
+        let state = self.state.clone();
+        let label = format!("Resolving {path}…");
+        let go = move |_: &mut Window, cx: &mut App| {
+            let conflict = conflict.clone();
+            state.update(cx, |state, cx| {
+                state.act(
+                    label.clone(),
+                    move |git| {
+                        unchanged(git, &conflict.path, disk)?;
+                        resolve_side(git, &conflict, choice)
+                    },
+                    cx,
+                );
+            });
+        };
+        if !changed {
+            return go(window, cx);
+        }
+        dialogs::confirm(
+            "Replace the file on disk?",
+            &format!("{path} was changed outside this window. This throws those changes away."),
+            "Replace",
+            go,
+            window,
+            cx,
+        );
+    }
+
+    /// Leaves out the commit, which puts every file back during a rebase.
+    fn skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resets = matches!(&self.step, Some((_, it)) if it.kind == OperationKind::Rebase);
+        let changed = self.snapshot.as_ref().map_or(0, |now| now.status.changed);
+        let state = self.state.clone();
+        let go = move |_: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| {
+                state.act("Skipping…", skip_operation, cx);
+            });
+        };
+        if !resets || changed == 0 {
+            return go(window, cx);
+        }
+        dialogs::confirm(
+            "Skip and lose uncommitted changes?",
+            "Some files have changes that aren't committed. Skipping puts every file back to the \
+             last commit.",
+            "Skip anyway",
+            go,
+            window,
+            cx,
+        );
     }
 
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -472,20 +525,15 @@ impl Resolver {
         let Some((_, operation)) = &self.step else {
             return;
         };
-        let later_step = operation.step.is_some_and(|(now, _)| now > 1);
-        let started = self.files.iter().any(|it| it.resolved || it.edited());
         let state = self.state.clone();
         let go = move |_: &mut Window, cx: &mut App| {
             state.update(cx, |state, cx| state.act("Aborting…", abort_operation, cx));
         };
-        if !started && !later_step {
-            return go(window, cx);
-        }
         let name = name(operation.kind);
         dialogs::confirm(
             &format!("Abort the {name}?"),
             &format!(
-                "The conflicts you fixed so far are thrown away. Everything goes back to how it \
+                "What you fixed or changed since it started is thrown away. Everything goes back to how it \
                  was before the {name}."
             ),
             &format!("Abort {name}"),
@@ -508,7 +556,10 @@ impl Resolver {
             .as_ref()
             .map_or(OperationKind::Other, |operation| operation.kind);
         let had_conflicts = !self.files.is_empty();
+        // Between two steps there is nothing to skip.
+        let applying = operation.as_ref().is_some_and(|it| !it.id.is_empty());
         let skip = empty
+            && applying
             && match kind {
                 OperationKind::CherryPick | OperationKind::Revert => true,
                 OperationKind::Rebase => had_conflicts,
@@ -556,10 +607,7 @@ impl Resolver {
                         .small()
                         .label("Skip this commit")
                         .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state
-                                .update(cx, |state, cx| state.act("Skipping…", skip_operation, cx));
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.skip(window, cx))),
                 )
             })
             .when(kind != OperationKind::Other, |bar| {
@@ -673,6 +721,16 @@ impl Resolver {
                         .overflow_y_scrollbar(),
                 ),
             )
+    }
+
+    fn block_at(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.state.read(cx).busy.is_some();
+        match (self.text(), &self.step) {
+            (Some(text), Some((_, operation))) if ix < text.merged.blocks.len() => {
+                self.block_view(ix, text, operation, busy, cx)
+            }
+            _ => div().into_any_element(),
+        }
     }
 
     fn block_view(
@@ -990,7 +1048,9 @@ impl Resolver {
                             .small()
                             .label(label)
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.keep(choice, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.keep(choice, window, cx);
+                            }))
                     })),
             )
     }
@@ -1035,11 +1095,8 @@ impl Resolver {
                 .child(self.sides_view(file, operation, busy, cx))
                 .into_any_element();
         };
-        let blocks: Vec<_> = (0..count)
-            .map(|ix| self.block_view(ix, text, operation, busy, cx))
-            .collect();
         let result = self.result_view(file, text, busy, cx);
-        if blocks.is_empty() {
+        if count == 0 {
             return view
                 .child(div().flex_1().min_h_0().child(result))
                 .into_any_element();
@@ -1053,14 +1110,13 @@ impl Resolver {
                                 .relative()
                                 .size_full()
                                 .child(
-                                    v_flex()
-                                        .id("conflicts")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.scroll)
-                                        .children(blocks),
+                                    list(
+                                        self.list.clone(),
+                                        cx.processor(|this, ix, _, cx| this.block_at(ix, cx)),
+                                    )
+                                    .size_full(),
                                 )
-                                .vertical_scrollbar(&self.scroll),
+                                .vertical_scrollbar(&self.list),
                         ),
                     )
                     .child(
@@ -1078,6 +1134,13 @@ impl Resolver {
 impl Render for Resolver {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        let shown = self
+            .text()
+            .map(|text| (text.editor.entity_id(), text.merged.blocks.len()));
+        if shown.map(|(id, _)| id) != self.listed {
+            self.listed = shown.map(|(id, _)| id);
+            self.list.reset(shown.map_or(0, |(_, count)| count));
+        }
         let operation = self.step.as_ref().map(|(_, operation)| operation);
         let label = operation.map(title).unwrap_or_default();
         let main = match (self.files.get(self.current), operation) {
@@ -1099,6 +1162,20 @@ impl Render for Resolver {
             .child(self.file_list(cx))
             .child(div().flex_1().min_w_0().h_full().child(main))
     }
+}
+
+fn unchanged(git: &Git, path: &Path, disk: Option<u64>) -> Result<(), GitError> {
+    if on_disk(git, path) == disk {
+        return Ok(());
+    }
+    Err(GitError::Failed {
+        args: Vec::new(),
+        code: 1,
+        message: format!(
+            "{} changed on disk, so it was not overwritten.",
+            path.display()
+        ),
+    })
 }
 
 fn name(kind: OperationKind) -> &'static str {

@@ -705,6 +705,10 @@ impl Render for PullDialog {
             Selection::Branch(name) | Selection::Remote(_, name) => name.clone(),
             _ => String::new(),
         };
+        let from = match &head {
+            Some(head) if head.name != name => format!("{name}, called {} there", head.name),
+            _ => name.clone(),
+        };
         let publish = head.as_ref().is_some_and(|head| head.publish.is_some());
         let unpushed = head.map_or(0, |head| head.unpushed);
         let remote = self.state.read(cx).gitea.as_ref();
@@ -740,7 +744,7 @@ impl Render for PullDialog {
                 h_flex()
                     .gap(px(7.))
                     .child(icon(IconName::GitBranch, palette.accent))
-                    .child(div().min_w_0().truncate().font_medium().child(name))
+                    .child(div().min_w_0().truncate().font_medium().child(from))
                     .children(self.count.map(|count| {
                         labelled("dialog-count", commits(count))
                             .flex_none()
