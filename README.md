@@ -1,0 +1,71 @@
+# gitgui
+
+A small native Git GUI for Linux. It shows which branches exist, lets you create and manage branches and tags, runs git commands, and draws branches and tags as a graph. If a repository is on your Gitea server, it shows pull requests and check results too.
+
+It uses the `git` you have installed, with your own settings, hooks and sign-in.
+
+## Build and run
+
+You need git, Rust 1.95 or later, and these packages (Ubuntu names):
+
+```bash
+sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev
+```
+
+```bash
+cargo run --release -- path/to/repository
+```
+
+Without a path it opens the repository in the current folder, or the last one you used.
+
+## What it does
+
+- **Branches and tags:** create, switch, rename, merge, rebase, publish, change upstream, delete. Tags can be plain or have a message, and are only pushed when you say so. Right-click anything, or use the details on the right.
+- **Commands:** type any git command at the bottom, without the word `git`. Commands that can destroy work ask first.
+- **Conflicts:** when a merge or rebase stops, a resolver opens. Choose a side for each conflict or edit the result.
+- It never stashes for you and has no force-push button. When git refuses something, you see git's own message.
+
+There are no buttons for staging or committing. Use the command box, for example `commit -am "Fix the lanes"`.
+
+## Shortcuts
+
+| Key | Action |
+| --- | --- |
+| Up, Down | Move through commits |
+| Enter | Switch to the selected branch |
+| N | New branch from the selection |
+| M | Merge |
+| R | Rebase |
+| P | Open the branch's pull request, or start a new one |
+| F2 | Rename |
+| U | Change upstream |
+| Del | Delete |
+| / | Filter branches and tags |
+| J, K | Next and previous conflict |
+| Ctrl+R | Refresh |
+| Esc | Clear the filter |
+
+## Gitea
+
+1. In Gitea, open Settings, Applications, and create a token with read and write access to repositories.
+2. In gitgui, click the repository name at the top left, then **Connect to Gitea…**.
+3. Enter the server address and the token.
+
+The token is kept in your system keyring, never in a file. Without a running keyring, gitgui asks for it each time it starts.
+
+Pull requests and checks update when you refresh, fetch, push or return to the window. Everything from Gitea stays hidden for repositories on other servers.
+
+## Known limits
+
+- Linux only, one repository and one Gitea server at a time.
+- The list of commands that ask first covers the common ways to lose work, not every one.
+- Git can't ask for a password here. Set up an SSH agent or a credential helper first.
+- An SSH remote is recognised as Gitea by its host name, so aliases from `~/.ssh/config` aren't.
+
+## Tests
+
+```bash
+cargo test
+```
+
+The fonts in `assets/fonts` have their own licences: Inter under the SIL Open Font License, JetBrains Mono under Apache 2.0.
