@@ -13,7 +13,7 @@ pub const MONO: &str = "JetBrains Mono";
 /// Height of a row in the side lists.
 /// Below this width the graph needs the room more than its neighbours do.
 pub fn narrow(window: &Window) -> bool {
-    window.viewport_size().width < px(1200.)
+    window.viewport_size().width < px(1360.)
 }
 
 pub const ITEM: Pixels = px(32.);
