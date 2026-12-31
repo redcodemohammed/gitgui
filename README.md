@@ -40,6 +40,7 @@ Without a path it opens the repository in the current folder, or the last one yo
 ## What it does
 
 - **Branches and tags:** create, switch, rename, merge, rebase, publish, change upstream, delete. Tags can be plain or have a message, and are only pushed when you say so. Right-click anything, or use the details on the right.
+- **Worktrees:** keep several branches checked out at once, each in its own folder. Choose **New worktree…** on any branch, tag or commit. With more than one, they are listed under your branches, where you can open, move, lock and remove them. A folder icon marks branches that another worktree has checked out, and Enter on one opens that worktree. Removing one deletes its folder and keeps its branch, and you first see any uncommitted files that would be lost.
 - **Commands:** type any git command at the bottom, without the word `git`. Commands that can destroy work ask first.
 - **Conflicts:** when a merge or rebase stops, a resolver opens. Choose a side for each conflict or edit the result.
 - It never stashes for you and has no force-push button. When git refuses something, you see git's own message.
@@ -51,14 +52,15 @@ There are no buttons for staging or committing. Use the command box, for example
 | Key | Action |
 | --- | --- |
 | Up, Down | Move through commits |
-| Enter | Switch to the selected branch |
+| Enter | Switch to the selected branch, or open the worktree that has it |
 | N | New branch from the selection |
+| W | New worktree from the selection |
 | M | Merge |
 | R | Rebase |
 | P | Open the branch's pull request, or start a new one |
 | F2 | Rename |
 | U | Change upstream |
-| Del | Delete |
+| Del | Delete a branch or tag, or remove a worktree |
 | / | Filter branches and tags |
 | J, K | Next and previous conflict |
 | Ctrl+R | Refresh |

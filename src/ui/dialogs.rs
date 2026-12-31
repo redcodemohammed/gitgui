@@ -1,6 +1,7 @@
 //! Questions that need more than one click.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,9 +16,11 @@ use gpui_kit::*;
 
 use super::theme::{MONO, palette};
 use super::window::short;
-use crate::app::{AppState, Move, Selection, Snapshot};
+use super::worktrees::{self, folder_name};
+use crate::app::{AppState, Missing, Move, Selection, Snapshot};
 use crate::git::actions::{self, Commits};
 use crate::git::ahead_behind;
+use crate::git::worktree::Loss;
 use crate::transcript::command_line;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +68,21 @@ pub enum Dialog {
         args: Vec<String>,
         reason: String,
     },
+    /// For this branch, or for a new one that starts there.
+    NewWorktree {
+        branch: Option<String>,
+        start: String,
+    },
+    MoveWorktree {
+        path: PathBuf,
+    },
+    /// With what would be lost.
+    RemoveWorktree {
+        path: PathBuf,
+        loss: Loss,
+    },
+    /// Those whose folder is gone.
+    ClearWorktrees(Missing),
 }
 
 /// Commits listed before the rest are only counted.
@@ -75,6 +93,12 @@ pub fn open(dialog: Dialog, state: Entity<AppState>, window: &mut Window, cx: &m
     let Some(snapshot) = state.read(cx).snapshot.clone() else {
         return;
     };
+    if matches!(
+        dialog,
+        Dialog::NewWorktree { .. } | Dialog::MoveWorktree { .. }
+    ) {
+        return worktrees::open(dialog, state, &snapshot, window, cx);
+    }
     let view = cx.new(|cx| ActionDialog::new(dialog, state, &snapshot, window, cx));
     let title = view.read(cx).title(&snapshot);
     let first_focus = view.read(cx).first_focus(cx);
@@ -172,10 +196,10 @@ pub(super) fn labelled(id: &'static str, text: String) -> impl IntoElement + Sty
 }
 
 /// Something a list offers.
-struct Choice {
-    label: String,
+pub(super) struct Choice {
+    pub(super) label: String,
     /// What git is told.
-    name: String,
+    pub(super) name: String,
     sha: String,
 }
 
@@ -300,6 +324,10 @@ impl ActionDialog {
                 remote: Some(remote),
             } => format!("Delete tag {name} on {remote}?"),
             Dialog::RunCommand { .. } => "Run this command?".into(),
+            Dialog::RemoveWorktree { path, .. } => format!("Remove {}?", folder_name(path)),
+            Dialog::ClearWorktrees(_) => "Clear missing worktrees?".into(),
+            // These have a dialog of their own.
+            Dialog::NewWorktree { .. } | Dialog::MoveWorktree { .. } => String::new(),
         }
     }
 
@@ -500,6 +528,9 @@ impl ActionDialog {
                 );
             }
             Dialog::RunCommand { args, .. } => state.run_command(args, cx),
+            Dialog::RemoveWorktree { path, loss } => state.remove_worktree(path, Some(loss), cx),
+            Dialog::ClearWorktrees(missing) => state.clear_worktrees(Some(missing), cx),
+            Dialog::NewWorktree { .. } | Dialog::MoveWorktree { .. } => {}
         }
     }
 
@@ -575,7 +606,32 @@ impl ActionDialog {
                 ..
             } => format!("This removes the tag from {remote} for everyone who uses it."),
             Dialog::RunCommand { reason, .. } => reason.clone(),
-            Dialog::NewBranch { .. } | Dialog::NewTag { .. } | Dialog::Upstream { .. } => {
+            Dialog::RemoveWorktree { path, loss } => {
+                let tree = self.snapshot.worktree(path);
+                let branch = tree.and_then(|tree| tree.branch.as_ref());
+                let mut text = format!("This deletes {}.", path.display());
+                if let Some(branch) = branch {
+                    text += &format!(" The branch {branch} and its commits stay.");
+                }
+                match loss.files.len() {
+                    0 => {}
+                    1 => text += " 1 file with uncommitted changes would be lost.",
+                    count => {
+                        text += &format!(" {count} files with uncommitted changes would be lost.")
+                    }
+                }
+                text + &lost_commits(&loss.commits)
+            }
+            Dialog::ClearWorktrees(missing) => {
+                let text = "Git still lists these worktrees, but their folders are gone. \
+                            Branches and their commits stay.";
+                text.to_string() + &lost_commits(&missing.commits)
+            }
+            Dialog::NewBranch { .. }
+            | Dialog::NewTag { .. }
+            | Dialog::Upstream { .. }
+            | Dialog::NewWorktree { .. }
+            | Dialog::MoveWorktree { .. } => {
                 return None;
             }
         })
@@ -603,6 +659,12 @@ impl ActionDialog {
             Dialog::Leave { .. } => {
                 Some("To keep them, cancel and create a branch at the current commit first.")
             }
+            Dialog::RemoveWorktree { .. } => {
+                Some("Files that git ignores, such as build results, are deleted too.")
+            }
+            Dialog::ClearWorktrees(_) => {
+                Some("If one is on a drive that isn't connected, cancel and connect it first.")
+            }
             _ => None,
         }
     }
@@ -623,6 +685,15 @@ impl ActionDialog {
                 remote: Some(remote),
             } => self.remote_delete(remote, &format!("refs/tags/{name}"))?,
             Dialog::RunCommand { args, .. } => command_line(args),
+            Dialog::RemoveWorktree { path, loss } => {
+                let mut args = vec!["worktree".to_string(), "remove".into()];
+                if !loss.files.is_empty() {
+                    args.push("--force".into());
+                }
+                args.push(path.display().to_string());
+                command_line(&args)
+            }
+            Dialog::ClearWorktrees(_) => "git worktree prune".into(),
             _ => return None,
         })
     }
@@ -650,7 +721,48 @@ impl ActionDialog {
                 ..
             } => (format!("Delete on {remote}"), true),
             Dialog::RunCommand { .. } => ("Run command".into(), true),
+            Dialog::RemoveWorktree { loss, .. } => match *loss == Loss::default() {
+                true => ("Remove worktree".into(), true),
+                false => ("Remove and lose changes".into(), true),
+            },
+            Dialog::ClearWorktrees(missing) => match missing.commits.is_empty() {
+                true => ("Clear worktrees".into(), true),
+                false => ("Clear and lose commits".into(), true),
+            },
+            Dialog::NewWorktree { .. } | Dialog::MoveWorktree { .. } => (String::new(), false),
         }
+    }
+
+    /// What the dialog lists line by line.
+    fn listed(&self) -> Vec<String> {
+        let (mut lines, commits) = match &self.dialog {
+            Dialog::DeleteBranch { commits, .. } | Dialog::Leave { commits, .. } => {
+                (Vec::new(), commits)
+            }
+            Dialog::RemoveWorktree { loss, .. } => (loss.files.clone(), &loss.commits),
+            Dialog::ClearWorktrees(missing) => {
+                let paths = missing.paths.iter();
+                let paths = paths.map(|path| path.display().to_string());
+                (paths.collect(), &missing.commits)
+            }
+            _ => return Vec::new(),
+        };
+        let commits = commits.iter();
+        lines.extend(commits.map(|(sha, subject)| format!("{sha} {subject}")));
+        if lines.len() > LISTED {
+            let more = lines.len() - LISTED;
+            lines.truncate(LISTED);
+            lines.push(format!("and {more} more"));
+        }
+        lines
+    }
+}
+
+fn lost_commits(lost: &Commits) -> String {
+    match lost.len() {
+        0 => String::new(),
+        1 => " 1 commit on no branch or tag would be lost.".into(),
+        count => format!(" {count} commits on no branch or tag would be lost."),
     }
 }
 
@@ -662,7 +774,7 @@ pub(super) fn commits(count: u32) -> String {
 }
 
 /// What the dialog's list offers, and what it starts on.
-fn choices(dialog: &Dialog, snapshot: &Snapshot) -> (Vec<Choice>, usize) {
+pub(super) fn choices(dialog: &Dialog, snapshot: &Snapshot) -> (Vec<Choice>, usize) {
     let refs = &snapshot.refs;
     let choice = |label: String, name: String, sha: &str| Choice {
         label,
@@ -739,12 +851,7 @@ impl Render for ActionDialog {
             matches!(self.dialog, Dialog::NewBranch { .. }),
             matches!(self.dialog, Dialog::NewTag { .. }),
         );
-        let lost = match &self.dialog {
-            Dialog::DeleteBranch { commits, .. } | Dialog::Leave { commits, .. } => {
-                commits.as_slice()
-            }
-            _ => &[],
-        };
+        let lines = self.listed();
         let (button, danger) = self.button();
 
         v_flex()
@@ -823,15 +930,7 @@ impl Render for ActionDialog {
             .when_some(self.text(), |view, text| {
                 view.child(labelled("dialog-text", text))
             })
-            .when(!lost.is_empty(), |view| {
-                let mut lines: Vec<_> = lost
-                    .iter()
-                    .take(LISTED)
-                    .map(|(sha, subject)| format!("{sha} {subject}"))
-                    .collect();
-                if lost.len() > LISTED {
-                    lines.push(format!("and {} more", lost.len() - LISTED));
-                }
+            .when(!lines.is_empty(), |view| {
                 view.child(
                     v_flex()
                         .id("dialog-list")

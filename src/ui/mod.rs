@@ -10,3 +10,4 @@ mod resolver;
 mod sidebar;
 pub mod theme;
 pub mod window;
+mod worktrees;

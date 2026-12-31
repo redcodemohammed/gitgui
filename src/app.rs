@@ -15,9 +15,10 @@ use crate::git::conflict::{
     ConflictKind, Conflicted, Merged, Operation, conflicted, fingerprint, mark_sizes, on_disk,
     read_operation,
 };
+use crate::git::worktree::{self, Checkout, Loss, Worktree, read_worktrees};
 use crate::git::{
     Commit, Git, GitError, Head, Log, PAGE, Refs, Status, Stopper, ahead_behind, merged_into,
-    read_log, read_refs, read_status,
+    read_log_with, read_refs, read_status,
 };
 use crate::gitea::{Keyring, TokenStore};
 use crate::graph::{self, Layout};
@@ -30,6 +31,8 @@ pub use gitea::{Access, GiteaState, Head as PullHead, OnServer, Publish};
 #[derive(Debug)]
 pub struct Snapshot {
     pub refs: Refs,
+    /// The folders of this repository, the main one first if there is one.
+    pub worktrees: Vec<Worktree>,
     pub status: Status,
     pub operation: Option<Operation>,
     pub conflicts: Vec<Conflict>,
@@ -99,7 +102,11 @@ impl Snapshot {
     pub fn read(git: &Git, count: usize, server: Option<String>) -> Result<Snapshot, GitError> {
         let refs = read_refs(git)?;
         let status = read_status(git)?;
-        let log = read_log(git, count)?;
+        let worktrees = read_worktrees(git)?;
+        // The commits of these are on no branch, so nothing else finds them.
+        let loose = worktrees.iter().filter(|tree| tree.branch.is_none());
+        let loose: Vec<_> = loose.map(|tree| tree.sha.as_str()).collect();
+        let log = read_log_with(git, count, &loose)?;
         let main = refs.main.as_ref().map(|main| main.sha.as_str());
         let merged = match main {
             Some(sha) => merged_into(git, sha)?,
@@ -143,6 +150,7 @@ impl Snapshot {
                 .map(|(row, commit)| (commit.sha.clone(), row))
                 .collect(),
             labels: labels(&refs, &status.head),
+            worktrees,
             refs,
             status,
             log,
@@ -164,7 +172,24 @@ impl Snapshot {
                 all.any(|b| &b.remote == remote && &b.name == name)
             }
             Selection::Tag(name) => self.refs.tags.iter().any(|tag| &tag.name == name),
+            Selection::Worktree(path) => self.worktree(path).is_some(),
         }
+    }
+
+    pub fn worktree(&self, path: &Path) -> Option<&Worktree> {
+        self.worktrees.iter().find(|tree| tree.path == path)
+    }
+
+    /// The other folder that has this branch checked out. Git allows only one.
+    pub fn used_in(&self, branch: &str) -> Option<&Worktree> {
+        let mut others = self.worktrees.iter().filter(|tree| !tree.current);
+        others.find(|tree| tree.branch.as_deref() == Some(branch))
+    }
+
+    /// The folder the repository was made in, unless it is bare.
+    pub fn main_folder(&self) -> Option<&Path> {
+        let main = self.worktrees.iter().find(|tree| tree.main)?;
+        Some(&main.path)
     }
 
     pub fn current_branch(&self) -> Option<&str> {
@@ -257,6 +282,8 @@ pub enum Selection {
     /// Remote, then branch.
     Remote(String, String),
     Tag(String),
+    /// Its folder.
+    Worktree(PathBuf),
 }
 
 /// Something that went wrong, shown until it is dismissed.
@@ -271,16 +298,52 @@ pub struct Problem {
 #[derive(Clone, Debug)]
 pub enum Question {
     /// A branch holds commits, by short hash and subject, that nothing else has.
-    DeleteBranch { name: String, commits: Commits },
+    DeleteBranch {
+        name: String,
+        commits: Commits,
+    },
     /// Nothing but the detached HEAD holds these commits.
-    Leave { to: Move, commits: Commits },
+    Leave {
+        to: Move,
+        commits: Commits,
+    },
     /// A typed command can destroy work, for this reason.
-    RunCommand { args: Vec<String>, reason: String },
+    RunCommand {
+        args: Vec<String>,
+        reason: String,
+    },
     /// There is no token for the Gitea server.
     ConnectGitea,
+    /// Show this folder here, unless that loses fixes.
+    OpenWorktree(PathBuf),
+    /// Deleting this folder loses this, if anything.
+    RemoveWorktree {
+        path: PathBuf,
+        loss: Loss,
+    },
+    ClearWorktrees(Missing),
 }
 
 impl EventEmitter<Question> for AppState {}
+
+/// Worktrees whose folder is gone, and the commits only they still hold.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Missing {
+    pub paths: Vec<PathBuf>,
+    pub commits: Commits,
+}
+
+impl Missing {
+    fn read(git: &Git) -> Result<Missing, GitError> {
+        let mut missing = Missing::default();
+        let all = read_worktrees(git)?.into_iter();
+        for tree in all.filter(|tree| tree.gone && tree.locked.is_none()) {
+            missing.commits.extend(worktree::loss(git, &tree)?.commits);
+            missing.paths.push(tree.path);
+        }
+        Ok(missing)
+    }
+}
 
 /// Checking out something else.
 #[derive(Clone, Debug, PartialEq)]
@@ -427,7 +490,8 @@ impl AppState {
                 }
                 match result {
                     Ok((git, snapshot)) => {
-                        this.settings.opened(git.root());
+                        let main = snapshot.main_folder().unwrap_or(git.root());
+                        this.settings.opened(main);
                         this.save_settings(cx);
                         this.git = Some(git);
                         this.count = PAGE;
@@ -601,6 +665,85 @@ impl AppState {
                 match commits.flatten() {
                     Some(commits) => cx.emit(Question::Leave { to, commits }),
                     None => this.select_made(selection, cx),
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Makes a folder for a branch, and opens it if wanted.
+    pub fn add_worktree(
+        &mut self,
+        path: PathBuf,
+        what: Checkout,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.act_then(
+            "Creating the worktree…",
+            move |git| {
+                worktree::add(git, &path, &what)?;
+                Ok(path.canonicalize()?)
+            },
+            move |this, made, cx| match made {
+                Some(path) if open => cx.emit(Question::OpenWorktree(path)),
+                Some(path) => this.select_made(Selection::Worktree(path), cx),
+                None => {}
+            },
+            cx,
+        );
+    }
+
+    /// Deletes a worktree's folder once they accepted exactly what is lost.
+    pub fn remove_worktree(
+        &mut self,
+        path: PathBuf,
+        accepted: Option<Loss>,
+        cx: &mut Context<Self>,
+    ) {
+        let target = path.clone();
+        self.act_then(
+            match accepted {
+                Some(_) => "Removing the worktree…",
+                None => "Looking for changes…",
+            },
+            move |git| {
+                let all = read_worktrees(git)?;
+                let Some(tree) = all.iter().find(|tree| tree.path == target) else {
+                    // Somebody else was faster.
+                    return Ok(None);
+                };
+                let loss = worktree::loss(git, tree)?;
+                if accepted.as_ref() == Some(&loss) {
+                    worktree::remove(git, &target, !loss.files.is_empty())?;
+                    return Ok(None);
+                }
+                Ok(Some(loss))
+            },
+            move |_, loss, cx| {
+                if let Some(loss) = loss.flatten() {
+                    cx.emit(Question::RemoveWorktree { path, loss });
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Makes git forget worktrees without a folder, once they accepted which.
+    pub fn clear_worktrees(&mut self, accepted: Option<Missing>, cx: &mut Context<Self>) {
+        self.act_then(
+            "Clearing missing worktrees…",
+            move |git| {
+                let missing = Missing::read(git)?;
+                if missing.paths.is_empty() || accepted.as_ref() == Some(&missing) {
+                    worktree::prune(git)?;
+                    return Ok(None);
+                }
+                Ok(Some(missing))
+            },
+            |_, missing, cx| {
+                if let Some(missing) = missing.flatten() {
+                    cx.emit(Question::ClearWorktrees(missing));
                 }
             },
             cx,
@@ -827,8 +970,10 @@ impl AppState {
 
     /// The commit that is selected, or that the selected branch or tag is on.
     pub fn selected_sha(&self) -> Option<&str> {
-        let refs = &self.snapshot.as_ref()?.refs;
+        let snapshot = self.snapshot.as_ref()?;
+        let refs = &snapshot.refs;
         Some(match self.selection.as_ref()? {
+            Selection::Worktree(path) => &snapshot.worktree(path)?.sha,
             Selection::Commit(sha) => sha,
             Selection::Branch(name) => &refs.local.iter().find(|branch| &branch.name == name)?.sha,
             Selection::Remote(remote, name) => {

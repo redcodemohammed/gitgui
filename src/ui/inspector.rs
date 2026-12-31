@@ -48,6 +48,10 @@ impl MainWindow {
                 let part = part.child(self.action_rows(selection.as_ref().unwrap(), cx));
                 content.push(part.into_any_element())
             }
+            Some(Selection::Worktree(path)) => content.push(
+                self.worktree_details(&snapshot, path, cx)
+                    .into_any_element(),
+            ),
             Some(Selection::Commit(_)) | None => {}
         }
         if let Some(selection) = &selection {
@@ -72,7 +76,7 @@ impl MainWindow {
             .border_color(palette(cx).line)
     }
 
-    fn heading(&self, title: String, note: &'static str, cx: &App) -> Div {
+    pub(super) fn heading(&self, title: String, note: &'static str, cx: &App) -> Div {
         let palette = palette(cx);
         self.part(cx).child(
             h_flex()

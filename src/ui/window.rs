@@ -17,7 +17,7 @@ use super::gitea::open_connection;
 use super::resolver::Resolver;
 use super::theme::{self, icon, palette};
 use crate::app::{AppState, Question, Selection, Snapshot};
-use crate::git::Head;
+use crate::git::{Branch, Head};
 
 actions!(
     gitgui,
@@ -37,9 +37,10 @@ actions!(
 #[action(namespace = gitgui, no_json)]
 pub struct Shortcut(&'static str);
 
-const SHORTCUTS: [(&str, &str); 8] = [
+const SHORTCUTS: [(&str, &str); 9] = [
     ("enter", "↵"),
     ("n", "N"),
+    ("w", "W"),
     ("m", "M"),
     ("r", "R"),
     ("p", "P"),
@@ -107,6 +108,13 @@ impl MainWindow {
                     },
                     Question::Leave { to, commits } => Dialog::Leave { to, commits },
                     Question::RunCommand { args, reason } => Dialog::RunCommand { args, reason },
+                    Question::OpenWorktree(path) => {
+                        return this.open_repository(path, window, cx);
+                    }
+                    Question::RemoveWorktree { path, loss } => {
+                        Dialog::RemoveWorktree { path, loss }
+                    }
+                    Question::ClearWorktrees(missing) => Dialog::ClearWorktrees(missing),
                 };
                 dialogs::open(dialog, this.state.clone(), window, cx);
             }),
@@ -202,7 +210,12 @@ impl MainWindow {
     }
 
     /// Opens another repository, unless that loses fixes and the user minds.
-    fn open_repository(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_repository(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.state.clone();
         if !self.resolver.read(cx).unsaved() {
             return state.update(cx, |state, cx| state.open(path, cx));
@@ -333,8 +346,12 @@ impl MainWindow {
         let palette = palette(cx);
         let state = self.state.read(cx);
         let snapshot = state.snapshot.as_ref();
+        let entry = |now: &Snapshot, branch: &Branch| {
+            let used = now.used_in(&branch.name).is_some();
+            (branch.name.clone(), branch.current, used)
+        };
         let branches: Vec<_> = snapshot
-            .map(|now| now.refs.local.iter().map(|b| (b.name.clone(), b.current)))
+            .map(|now| now.refs.local.iter().map(|b| entry(now, b)))
             .into_iter()
             .flatten()
             .collect();
@@ -357,15 +374,16 @@ impl MainWindow {
                     .scrollable(true)
                     .max_h(px(480.))
                     .label("Switch to branch");
-                branches.iter().fold(menu, |menu, (name, current)| {
+                branches.iter().fold(menu, |menu, (name, current, used)| {
                     let (this, target) = (this.clone(), name.clone());
                     menu.item(
                         PopupMenuItem::new(name.clone())
+                            .when(*used, |item| item.icon(IconName::Folder))
                             .checked(*current)
                             .disabled(*current)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let target = target.clone();
-                                this.update(cx, |this, cx| this.switch_to(target, cx));
+                                this.update(cx, |this, cx| this.switch_to(target, window, cx));
                             }),
                     )
                 })

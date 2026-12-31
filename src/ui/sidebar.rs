@@ -17,6 +17,7 @@ use super::dialogs::Dialog;
 use super::gitea::pull_mark;
 use super::theme::{ITEM, age, icon, narrow, now, palette};
 use super::window::MainWindow;
+use super::worktrees::folder_name;
 use crate::app::{Selection, Snapshot};
 use crate::git::{Branch, Head, Track};
 
@@ -35,6 +36,7 @@ enum Row {
         add: Add,
     },
     Local(usize),
+    Worktree(usize),
     Remote(usize),
     Tag(usize),
 }
@@ -69,6 +71,11 @@ impl MainWindow {
             let dialog = Dialog::NewBranch { start };
             ("new-branch", "New branch", dialog)
         });
+        let new_worktree = head.clone().map(|start| {
+            let branch = None;
+            let dialog = Dialog::NewWorktree { branch, start };
+            ("new-worktree", "New worktree", dialog)
+        });
         let new_tag = head.map(|target| {
             let dialog = Dialog::NewTag { target };
             ("new-tag", "New tag", dialog)
@@ -86,6 +93,18 @@ impl MainWindow {
         };
         let local = (0..refs.local.len()).filter(|ix| matches(&refs.local[*ix].name));
         section("Local", new_branch, local.map(Row::Local).collect());
+        let trees = &snapshot.worktrees;
+        if trees.len() > 1 {
+            let found = (0..trees.len()).filter(|ix| {
+                let branch = trees[*ix].branch.as_deref();
+                matches(&folder_name(&trees[*ix].path)) || branch.is_some_and(matches)
+            });
+            section(
+                "Worktrees",
+                new_worktree,
+                found.map(Row::Worktree).collect(),
+            );
+        }
         for remote in &refs.remotes {
             let found = (0..refs.remote.len()).filter(|ix| {
                 let branch = &refs.remote[*ix];
@@ -149,6 +168,9 @@ impl MainWindow {
                 let branch = &refs.local[*ix];
                 let note = note(branch, snapshot, now);
                 let current = if branch.current { ", current" } else { "" };
+                let used = snapshot.used_in(&branch.name);
+                let place = used.map(|tree| format!(", in {}", folder_name(&tree.path)));
+                let place = place.unwrap_or_default();
                 self.item(
                     format!("branch:{}", branch.name),
                     Selection::Branch(branch.name.clone()),
@@ -158,8 +180,36 @@ impl MainWindow {
                         false => palette.faint,
                     },
                     &branch.name,
-                    format!("{}{current}, {note}", branch.name),
-                    note,
+                    format!("{}{current}, {note}{place}", branch.name),
+                    (note, None),
+                    cx,
+                )
+            }
+            Row::Worktree(ix) => {
+                let tree = &snapshot.worktrees[*ix];
+                let name = folder_name(&tree.path);
+                let note = tree.branch.clone().unwrap_or("no branch".into());
+                let states = [
+                    (tree.current, "open"),
+                    (tree.locked.is_some(), "locked"),
+                    (tree.gone, "folder missing"),
+                ];
+                let states = states.iter().filter(|(is, _)| *is);
+                let states: Vec<_> = states.map(|(_, text)| *text).collect();
+                let label = [&[&*name, &*note], &states[..]].concat().join(", ");
+                let state = (!states.is_empty()).then(|| format!("({})", states.join(", ")));
+                self.item(
+                    format!("worktree:{}", tree.path.display()),
+                    Selection::Worktree(tree.path.clone()),
+                    IconName::Folder,
+                    match (tree.current, tree.gone) {
+                        (true, _) => palette.accent,
+                        (_, true) => palette.warning,
+                        _ => palette.faint,
+                    },
+                    &name,
+                    label,
+                    (note, state),
                     cx,
                 )
             }
@@ -174,7 +224,7 @@ impl MainWindow {
                     palette.faint,
                     name,
                     format!("{remote}/{name}, {age}"),
-                    age,
+                    (age, None),
                     cx,
                 )
             }
@@ -188,7 +238,7 @@ impl MainWindow {
                     palette.warning,
                     &tag.name,
                     format!("{}, {age}", tag.name),
-                    age,
+                    (age, None),
                     cx,
                 )
             }
@@ -246,7 +296,8 @@ impl MainWindow {
         color: Rgba,
         text: &str,
         label: String,
-        note: String,
+        // The second part is never cut off.
+        (note, mark): (String, Option<String>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = palette(cx);
@@ -254,6 +305,10 @@ impl MainWindow {
         let selected = state.selection.as_ref() == Some(&target);
         let snapshot = state.snapshot.as_deref();
         let pull = snapshot.and_then(|now| pull_mark(state, now, &target));
+        let used = match &target {
+            Selection::Branch(name) => snapshot.is_some_and(|now| now.used_in(name).is_some()),
+            _ => false,
+        };
         let label = match &pull {
             Some(pull) => format!("{label}, {}", pull.text()),
             None => label,
@@ -275,12 +330,16 @@ impl MainWindow {
             .child(icon(name, color))
             .child(div().flex_1().min_w_0().truncate().child(text.to_string()))
             .children(pull.map(|pull| pull.draw(cx)))
+            .children(used.then(|| icon(IconName::Folder, palette.muted)))
             .child(
-                div()
+                h_flex()
                     .flex_none()
+                    .max_w(relative(0.6))
+                    .gap(px(4.))
                     .text_size(px(12.))
                     .text_color(palette.muted)
-                    .child(note),
+                    .child(div().min_w_0().truncate().child(note))
+                    .children(mark.map(|mark| div().flex_none().child(mark))),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(target.clone(), cx)))
             .context_menu(menu)

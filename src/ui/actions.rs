@@ -1,6 +1,8 @@
 //! What can be done with each branch, tag and commit. Menus, the details
 //! panel and shortcuts all come from the one list here.
 
+use std::path::{Path, PathBuf};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
@@ -13,8 +15,9 @@ use super::dialogs::{self, Dialog};
 use super::gitea::{bases, open_new_pull};
 use super::theme::{ghost, icon, palette};
 use super::window::{MainWindow, short};
+use super::worktrees::folder_name;
 use crate::app::{Access, AppState, Move, Selection, Snapshot};
-use crate::git::{Track, actions};
+use crate::git::{Track, actions, worktree};
 
 #[derive(Clone, Debug)]
 pub(super) enum Act {
@@ -28,6 +31,11 @@ pub(super) enum Act {
     OpenUrl(String),
     /// A pull request from this branch.
     NewPull(Selection),
+    OpenWorktree(PathBuf),
+    RemoveWorktree(PathBuf),
+    LockWorktree(PathBuf),
+    UnlockWorktree(PathBuf),
+    ClearWorktrees,
 }
 
 #[derive(Clone, Debug)]
@@ -99,7 +107,9 @@ pub(super) fn items(state: &AppState, selection: &Selection) -> Vec<Vec<Item>> {
                     target: sha.clone(),
                 }),
             ),
+            worktree_item(None, sha.clone()),
         ]],
+        Selection::Worktree(path) => worktree_items(snapshot, path),
     };
     // After what is done with branches here, before renaming and deleting.
     if let Some(item) = pull_item(state, snapshot, selection) {
@@ -152,6 +162,111 @@ fn pull_item(state: &AppState, snapshot: &Snapshot, selection: &Selection) -> Op
 
 const NO_BRANCH: &str = "Switch to a branch first";
 
+/// Makes this branch the current one here, or shows where it already is.
+fn switch_item(snapshot: &Snapshot, name: &str) -> Item {
+    let (id, key) = ("do:switch", "↵");
+    let item = match snapshot.used_in(name) {
+        Some(tree) => Item::new(
+            id,
+            IconName::FolderOpen,
+            "Open worktree",
+            Act::OpenWorktree(tree.path.clone()),
+        )
+        .blocked_when(
+            tree.gone,
+            "Its folder is missing. Clear it under Worktrees.",
+        ),
+        None => Item::new(
+            id,
+            IconName::ArrowRightLeft,
+            "Switch to branch",
+            Act::Switch(name.into()),
+        ),
+    };
+    item.key(key)
+}
+
+/// A new folder for this branch, or for a new one that starts there.
+fn worktree_item(branch: Option<String>, start: String) -> Item {
+    Item::new(
+        "do:worktree",
+        IconName::FolderPlus,
+        "New worktree…",
+        Act::Open(Dialog::NewWorktree { branch, start }),
+    )
+    .key("W")
+}
+
+fn worktree_items(snapshot: &Snapshot, path: &Path) -> Vec<Vec<Item>> {
+    let Some(tree) = snapshot.worktree(path) else {
+        return Vec::new();
+    };
+    let path = || path.to_path_buf();
+    let mut first = Vec::new();
+    if !tree.current {
+        first.push(
+            Item::new(
+                "do:open",
+                IconName::FolderOpen,
+                "Open worktree",
+                Act::OpenWorktree(path()),
+            )
+            .key("↵")
+            .blocked_when(tree.gone, "Its folder is missing"),
+        );
+    }
+    if !tree.sha.is_empty() {
+        let start = match &tree.branch {
+            Some(name) => format!("refs/heads/{name}"),
+            None => tree.sha.clone(),
+        };
+        first.push(worktree_item(None, start));
+    }
+    // Git never moves, locks or removes this one.
+    if tree.main {
+        return vec![first];
+    }
+    let locked = tree.locked.is_some();
+    let lock = match locked {
+        true => Item::new(
+            "do:lock",
+            IconName::LockOpen,
+            "Unlock",
+            Act::UnlockWorktree(path()),
+        ),
+        false => Item::new("do:lock", IconName::Lock, "Lock", Act::LockWorktree(path())),
+    };
+    let last = match tree.gone {
+        true => Item::new(
+            "do:clear",
+            IconName::Trash,
+            "Clear missing worktrees…",
+            Act::ClearWorktrees,
+        ),
+        false => Item::new(
+            "do:remove",
+            IconName::Trash,
+            "Remove…",
+            Act::RemoveWorktree(path()),
+        ),
+    };
+    let keep = |item: Item| {
+        item.blocked_when(tree.current, "Open another worktree first")
+            .blocked_when(locked, "Unlock it first")
+    };
+    let mut middle = Vec::new();
+    if !tree.gone {
+        middle.push(keep(Item::new(
+            "do:move",
+            IconName::FolderInput,
+            "Move folder…",
+            Act::Open(Dialog::MoveWorktree { path: path() }),
+        )));
+    }
+    middle.push(lock);
+    vec![first, middle, vec![keep(last.key("Del").danger())]]
+}
+
 fn branch_items(snapshot: &Snapshot, name: &str) -> Vec<Vec<Item>> {
     let refs = &snapshot.refs;
     let Some(branch) = refs.local.iter().find(|branch| branch.name == name) else {
@@ -163,25 +278,22 @@ fn branch_items(snapshot: &Snapshot, name: &str) -> Vec<Vec<Item>> {
 
     let mut first = Vec::new();
     if !branch.current {
-        first.push(
-            Item::new(
-                "do:switch",
-                IconName::ArrowRightLeft,
-                "Switch to branch",
-                Act::Switch(name.into()),
-            )
-            .key("↵"),
-        );
+        first.push(switch_item(snapshot, name));
     }
+    let used = snapshot.used_in(name).is_some();
+    let free = !branch.current && !used;
     first.push(
         Item::new(
             "do:branch",
             IconName::Plus,
             "New branch from here…",
-            Act::Open(Dialog::NewBranch { start: full }),
+            Act::Open(Dialog::NewBranch {
+                start: full.clone(),
+            }),
         )
         .key("N"),
     );
+    first.push(worktree_item(free.then(|| name.into()), full));
     let (merge, rebase, from) = match branch.current {
         true => ("Merge another branch in…", "Rebase onto…", None),
         false => (
@@ -223,7 +335,8 @@ fn branch_items(snapshot: &Snapshot, name: &str) -> Vec<Vec<Item>> {
         )
         .key("Del")
         .danger()
-        .blocked_when(branch.current, "Switch to another branch first"),
+        .blocked_when(branch.current, "Switch to another branch first")
+        .blocked_when(used, "Another worktree has it checked out"),
     ];
     let upstream = branch.upstream.as_deref();
     let published = refs
@@ -281,18 +394,18 @@ fn delete_remote_item(remote: &str, name: &str) -> Item {
 fn remote_items(snapshot: &Snapshot, remote: &str, name: &str) -> Vec<Vec<Item>> {
     let exists = snapshot.refs.local.iter().any(|b| b.name == name);
     let switch = match exists {
-        true => Act::Switch(name.into()),
-        false => Act::Track(remote.into(), name.into()),
+        true => switch_item(snapshot, name),
+        false => Item::new(
+            "do:switch",
+            IconName::ArrowRightLeft,
+            "Switch to branch",
+            Act::Track(remote.into(), name.into()),
+        )
+        .key("↵"),
     };
     vec![
         vec![
-            Item::new(
-                "do:switch",
-                IconName::ArrowRightLeft,
-                "Switch to branch",
-                switch,
-            )
-            .key("↵"),
+            switch,
             Item::new(
                 "do:branch",
                 IconName::Plus,
@@ -302,6 +415,7 @@ fn remote_items(snapshot: &Snapshot, remote: &str, name: &str) -> Vec<Vec<Item>>
                 }),
             )
             .key("N"),
+            worktree_item(None, format!("refs/remotes/{remote}/{name}")),
         ],
         combine_items(
             "Merge into current…",
@@ -338,6 +452,7 @@ fn tag_items(snapshot: &Snapshot, name: &str) -> Vec<Vec<Item>> {
             }),
         )
         .key("N"),
+        worktree_item(None, format!("refs/tags/{name}")),
     ];
     if let Some(remote) = &snapshot.publish_to {
         first.push(Item::new(
@@ -366,7 +481,7 @@ impl MainWindow {
     pub(super) fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
         match act {
-            Act::Switch(name) => self.switch_to(name, cx),
+            Act::Switch(name) => self.switch_to(name, window, cx),
             Act::Track(remote, name) => state.update(cx, |state, cx| {
                 state.go_to(Move::Track { remote, name }, Vec::new(), cx);
             }),
@@ -383,10 +498,31 @@ impl MainWindow {
             Act::Open(dialog) => dialogs::open(dialog, state, window, cx),
             Act::OpenUrl(url) => cx.open_url(&url),
             Act::NewPull(selection) => open_new_pull(selection, state, window, cx),
+            Act::OpenWorktree(path) => self.open_repository(path, window, cx),
+            Act::RemoveWorktree(path) => state.update(cx, |state, cx| {
+                state.remove_worktree(path, None, cx);
+            }),
+            Act::LockWorktree(path) => state.update(cx, |state, cx| {
+                let lock = move |git: &_| worktree::lock(git, &path);
+                state.act("Locking the worktree…", lock, cx);
+            }),
+            Act::UnlockWorktree(path) => state.update(cx, |state, cx| {
+                let unlock = move |git: &_| worktree::unlock(git, &path);
+                state.act("Unlocking the worktree…", unlock, cx);
+            }),
+            Act::ClearWorktrees => state.update(cx, |state, cx| {
+                state.clear_worktrees(None, cx);
+            }),
         }
     }
 
-    pub(super) fn switch_to(&mut self, name: String, cx: &mut Context<Self>) {
+    /// Checks out a branch, or shows the worktree that already has it.
+    pub(super) fn switch_to(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.state.read(cx).snapshot.as_ref();
+        let used = snapshot.and_then(|now| now.used_in(&name));
+        if let Some(path) = used.filter(|tree| !tree.gone).map(|tree| tree.path.clone()) {
+            return self.open_repository(path, window, cx);
+        }
         self.state.update(cx, |state, cx| {
             state.go_to(Move::Switch(name), Vec::new(), cx);
         });
@@ -418,6 +554,7 @@ impl MainWindow {
                 Selection::Commit(sha) => short(sha).to_string(),
                 Selection::Branch(name) | Selection::Tag(name) => name.clone(),
                 Selection::Remote(remote, name) => format!("{remote}/{name}"),
+                Selection::Worktree(path) => folder_name(path),
             };
             menu = menu.label(title);
             let groups = items(this.read(cx).state.read(cx), &selection);
