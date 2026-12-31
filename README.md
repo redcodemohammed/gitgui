@@ -94,11 +94,11 @@ cargo test
 GitHub checks the format, lint and tests on every push and pull request. To publish a release, set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, commit, and push a tag with the same version:
 
 ```bash
-git tag v0.1.0
+git tag v0.2.0
 ```
 
 ```bash
-git push origin v0.1.0
+git push origin v0.2.0
 ```
 
 That builds the AppImage and publishes it as a release. To get an AppImage without a release, run the CI workflow by hand from the Actions tab. `packaging/appimage.sh` builds one on your own computer; it also needs `patchelf`, `curl` and `file`, and runs only on systems as new as yours.
