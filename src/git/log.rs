@@ -21,6 +21,11 @@ pub struct Log {
 
 /// The newest `count` commits of all branches and tags.
 pub fn read_log(git: &Git, count: usize) -> Result<Log, GitError> {
+    read_log_with(git, count, &[])
+}
+
+/// Like [`read_log`], and also starts from these commits if they exist.
+pub fn read_log_with(git: &Git, count: usize, also: &[&str]) -> Result<Log, GitError> {
     let limit = format!("--max-count={}", count + 1);
     let mut args = vec![
         "log",
@@ -40,6 +45,8 @@ pub fn read_log(git: &Git, count: usize) -> Result<Log, GitError> {
     {
         args.push("HEAD");
     }
+    args.push("--ignore-missing");
+    args.extend(also);
     args.push("--");
     let out = git.read(&args)?;
     let mut commits: Vec<Commit> = out

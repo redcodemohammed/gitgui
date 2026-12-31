@@ -2,11 +2,11 @@
 
 use super::{Git, GitError, Output};
 
-type Done = Result<Output, GitError>;
+pub(super) type Done = Result<Output, GitError>;
 
 /// Git prefers a tag over a branch of the same name; the buttons mean the branch.
 /// Write `refs/tags/…` to mean the tag.
-fn prefer_branch(git: &Git, name: &str) -> String {
+pub(super) fn prefer_branch(git: &Git, name: &str) -> String {
     let exists = |full: &str| {
         git.read(&["rev-parse", "--verify", "--quiet", full])
             .is_ok()
@@ -77,7 +77,7 @@ pub fn left_behind(git: &Git, next: Option<&str>) -> Result<Commits, GitError> {
     commits_outside(git, "HEAD", next.as_slice())
 }
 
-fn commits_outside(git: &Git, tip: &str, without: &[&str]) -> Result<Commits, GitError> {
+pub(super) fn commits_outside(git: &Git, tip: &str, without: &[&str]) -> Result<Commits, GitError> {
     let mut args = vec![
         "log",
         "--no-show-signature",
@@ -189,7 +189,7 @@ fn delete_on(git: &Git, remote: &str, full: &str, name: &str, sha: &str) -> Done
         })
 }
 
-fn refused(message: String) -> GitError {
+pub(super) fn refused(message: String) -> GitError {
     GitError::Failed {
         args: Vec::new(),
         code: 1,
