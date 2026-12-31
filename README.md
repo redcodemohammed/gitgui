@@ -4,9 +4,14 @@ A small native Git GUI for Linux. It shows which branches exist, lets you create
 
 It uses the `git` you have installed, with your own settings, hooks and sign-in.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
+  <img src="docs/light.png" alt="The gitgui window: branches and tags on the left, the commit graph in the middle, details of the selected branch on the right">
+</picture>
+
 ## Install
 
-Download the AppImage from the repository's Releases page, then make it executable and start it. It is for 64-bit Intel and AMD computers with Ubuntu 22.04 or anything newer, and uses the git you have installed.
+Download the AppImage from the [Releases page](https://github.com/redcodemohammed/gitgui/releases), then make it executable and start it. It is for 64-bit Intel and AMD computers with Ubuntu 22.04 or anything newer, and uses the git you have installed.
 
 ```bash
 chmod +x gitgui-*-x86_64.AppImage
@@ -96,4 +101,6 @@ git push origin v0.1.0
 
 That builds the AppImage and publishes it as a release. To get an AppImage without a release, run the CI workflow by hand from the Actions tab. `packaging/appimage.sh` builds one on your own computer; it also needs `patchelf`, `curl` and `file`, and runs only on systems as new as yours.
 
-The fonts in `assets/fonts` have their own licences: Inter under the SIL Open Font License, JetBrains Mono under Apache 2.0.
+## Licence
+
+gitgui is under the [MIT licence](LICENSE). The fonts in `assets/fonts` have their own licences: Inter under the SIL Open Font License, JetBrains Mono under Apache 2.0.

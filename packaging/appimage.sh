@@ -19,7 +19,7 @@ strip "$dir/usr/bin/gitgui"
 install -Dm644 packaging/gitgui.desktop "$dir/usr/share/applications/gitgui.desktop"
 install -Dm644 packaging/gitgui.svg "$dir/usr/share/icons/hicolor/scalable/apps/gitgui.svg"
 install -Dm644 packaging/gitgui.png "$dir/usr/share/icons/hicolor/256x256/apps/gitgui.png"
-install -Dm644 -t "$dir/usr/share/doc/gitgui" assets/fonts/*LICENSE*
+install -Dm644 -t "$dir/usr/share/doc/gitgui" LICENSE assets/fonts/*LICENSE*
 ln -s usr/bin/gitgui "$dir/AppRun"
 ln -s usr/share/applications/gitgui.desktop "$dir/gitgui.desktop"
 ln -s usr/share/icons/hicolor/256x256/apps/gitgui.png "$dir/gitgui.png"
