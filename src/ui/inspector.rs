@@ -10,14 +10,14 @@ use jiff::tz::TimeZone;
 use super::actions::Act;
 use super::dialogs::Dialog;
 use super::gitea::checks_icon;
-use super::theme::{MONO, date, now, palette};
+use super::theme::{MONO, date, narrow, now, palette};
 use super::window::{MainWindow, short};
 use crate::app::{Selection, Snapshot};
 use crate::git::{Commit, Track};
 use crate::gitea::Checks;
 
 impl MainWindow {
-    pub(super) fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn inspector(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let state = self.state.read(cx);
         let snapshot = state.snapshot.clone().expect("a repository is open");
@@ -56,7 +56,7 @@ impl MainWindow {
         v_flex()
             .id("details")
             .flex_none()
-            .w(px(292.))
+            .w(px(if narrow(window) { 270. } else { 320. }))
             .bg(palette.panel)
             .border_l_1()
             .border_color(palette.line)
@@ -66,8 +66,8 @@ impl MainWindow {
 
     pub(super) fn part(&self, cx: &App) -> Div {
         v_flex()
-            .p(px(12.))
-            .gap(px(8.))
+            .p(px(16.))
+            .gap(px(10.))
             .border_b_1()
             .border_color(palette(cx).line)
     }
@@ -76,12 +76,12 @@ impl MainWindow {
         let palette = palette(cx);
         self.part(cx).child(
             h_flex()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(div().flex_1().min_w_0().font_semibold().child(title))
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .font_medium()
                         .text_color(palette.accent)
                         .child(note),
@@ -109,8 +109,8 @@ impl MainWindow {
         self.part(cx)
             .child(
                 div()
-                    .text_size(px(14.))
-                    .line_height(px(20.))
+                    .text_size(px(15.))
+                    .line_height(px(22.))
                     .font_semibold()
                     .child(subject.clone()),
             )
@@ -143,7 +143,7 @@ impl MainWindow {
                             Checks::Running => "Running",
                         };
                         let mark = h_flex()
-                            .gap(px(5.))
+                            .gap(px(6.))
                             .child(checks_icon(checks, cx))
                             .child(text);
                         fact("Checks", mark, cx)
@@ -157,7 +157,6 @@ impl MainWindow {
         let sha = sha.to_string();
         let button = |id: &'static str, name, label, dialog: Dialog| {
             Button::new(id)
-                .small()
                 .icon(name)
                 .label(label)
                 .disabled(busy)
@@ -166,7 +165,7 @@ impl MainWindow {
                 }))
         };
         h_flex()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(button(
                 "branch-here",
                 IconName::GitBranch,
@@ -220,18 +219,18 @@ impl MainWindow {
 fn mono(text: &str) -> Div {
     div()
         .font_family(MONO)
-        .text_size(px(12.))
+        .text_size(px(13.))
         .child(text.to_string())
 }
 
 pub(super) fn fact(name: &str, value: impl IntoElement, cx: &App) -> Div {
     h_flex()
-        .min_h(px(24.))
-        .gap(px(8.))
+        .min_h(px(28.))
+        .gap(px(10.))
         .child(
             div()
                 .flex_none()
-                .w(px(66.))
+                .w(px(74.))
                 .truncate()
                 .text_color(palette(cx).faint)
                 .child(name.to_string()),

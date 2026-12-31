@@ -18,7 +18,7 @@ A simple native Git GUI. It shows every branch, draws branches and tags as a gra
 **Non-goals for this version**
 - Buttons for staging or committing, and diff viewing. Commits go through the command box.
 - Several repositories open at once, several Gitea servers, reviewing or merging pull requests.
-- macOS and Windows builds, installers and packages.
+- macOS and Windows builds, and Linux packages other than an AppImage.
 
 **It has failed if** it loses someone's work without asking, freezes on a git prompt, or behaves differently from the user's own `git`.
 
@@ -72,7 +72,7 @@ Opens when a merge or rebase stops on conflicts. Each block shows both sides wit
 - With no keyring running, the token is asked for each session and never written to a file.
 
 ### Appearance
-Dense: 27 px rows and 12 to 13 px text. Follows the system's light or dark theme.
+Comfortable: 34 px graph rows, 32 px side rows and 12 to 14 px text (changed from the dense mockup after trying it). Below 1,200 px the side panels are slimmer and the author and commit columns are hidden. Follows the system's light or dark theme.
 
 ## Left to the builder
 Module layout, light theme colours, and the dialogs not in the mockup (rename, rebase, upstream), which follow the drawn ones.

@@ -182,6 +182,15 @@ fn shows_pull_requests_and_checks(cx: &mut TestAppContext) {
     for part in ["Pull 14", "into main", "checks passed"] {
         assert!(details.contains(part), "{details}");
     }
+    // It is the last thing in the details, below what fits.
+    ui.with(cx, |window, cx| {
+        use gpui_kit::{ScrollDelta, point, px, test::TestWindowExt};
+        window.scroll(
+            "do:rename",
+            ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+            cx,
+        );
+    });
     ui.click(cx, "open-pull:14");
     let opened = cx.opened_url();
     assert_eq!(

@@ -15,13 +15,13 @@ use gpui_kit::*;
 use super::actions::Act;
 use super::dialogs::Dialog;
 use super::gitea::pull_mark;
-use super::theme::{ITEM, age, icon, now, palette};
+use super::theme::{ITEM, age, icon, narrow, now, palette};
 use super::window::MainWindow;
 use crate::app::{Selection, Snapshot};
 use crate::git::{Branch, Head, Track};
 
-const TITLE: Pixels = px(26.);
-const GAP: Pixels = px(10.);
+const TITLE: Pixels = px(32.);
+const GAP: Pixels = px(14.);
 
 /// A button that adds something to a section: its id, label and question.
 type Add = Option<(&'static str, &'static str, Dialog)>;
@@ -50,7 +50,7 @@ impl Row {
 }
 
 impl MainWindow {
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let state = self.state.read(cx);
         let snapshot = state.snapshot.clone().expect("a repository is open");
@@ -100,15 +100,14 @@ impl MainWindow {
 
         v_flex()
             .flex_none()
-            .w(px(284.))
+            .w(px(if narrow(window) { 250. } else { 310. }))
             .bg(palette.panel)
             .border_r_1()
             .border_color(palette.line)
             .child(
-                div().p(px(8.)).pb(px(6.)).child(
+                div().p(px(10.)).pb(px(8.)).child(
                     Input::new(&self.filter)
                         .id("filter")
-                        .small()
                         .aria_label("Filter branches and tags")
                         .prefix(icon(IconName::Search, palette.faint))
                         .suffix(Kbd::label("/")),
@@ -194,7 +193,7 @@ impl MainWindow {
                 )
             }
         };
-        div().w_full().px(px(8.)).child(row).into_any_element()
+        div().w_full().px(px(10.)).child(row).into_any_element()
     }
 
     fn title(
@@ -210,7 +209,7 @@ impl MainWindow {
         let add = add.map(|(id, label, dialog)| {
             Button::new(id)
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(IconName::Plus)
                 .accessibility_label(label)
                 .tooltip(label)
@@ -222,10 +221,10 @@ impl MainWindow {
         h_flex()
             .when(!first, |row| row.mt(GAP))
             .h(TITLE)
-            .pl(px(8.))
-            .pr(px(4.))
-            .gap(px(6.))
-            .text_size(px(11.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .gap(px(8.))
+            .text_size(px(12.))
             .text_color(palette.faint)
             .child(
                 div()
@@ -267,9 +266,9 @@ impl MainWindow {
             .aria_selected(selected)
             .test_support()
             .h(ITEM)
-            .px(px(8.))
-            .gap(px(7.))
-            .rounded(px(5.))
+            .px(px(10.))
+            .gap(px(9.))
+            .rounded(px(6.))
             .text_color(palette.text)
             .when(selected, |row| row.bg(palette.selected).font_medium())
             .when(!selected, |row| row.hover(|row| row.bg(palette.raised)))
@@ -279,7 +278,7 @@ impl MainWindow {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(palette.muted)
                     .child(note),
             )

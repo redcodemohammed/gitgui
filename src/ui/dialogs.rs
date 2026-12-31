@@ -86,7 +86,7 @@ pub fn open(dialog: Dialog, state: Entity<AppState>, window: &mut Window, cx: &m
         let submit = view.clone();
         dialog
             .title(title.clone())
-            .w(px(440.))
+            .w(px(480.))
             .child(view.clone())
             .on_ok(move |_, window, cx| {
                 submit.update(cx, |view, cx| view.submit(window, cx));
@@ -110,11 +110,11 @@ pub fn confirm(
     let go = Rc::new(go);
     window.open_dialog(cx, move |dialog, _, _| {
         let go = go.clone();
-        dialog.title(title.clone()).w(px(440.)).child(
+        dialog.title(title.clone()).w(px(480.)).child(
             v_flex()
-                .gap(px(12.))
-                .text_size(px(12.5))
-                .line_height(px(19.))
+                .gap(px(16.))
+                .text_size(px(13.5))
+                .line_height(px(21.))
                 .child(
                     div()
                         .id("dialog-text")
@@ -126,11 +126,10 @@ pub fn confirm(
                 .child(
                     h_flex()
                         .justify_end()
-                        .gap(px(8.))
+                        .gap(px(10.))
                         .child(cancel_button())
                         .child(
                             Button::new("submit")
-                                .small()
                                 .danger()
                                 .label(button.clone())
                                 .on_click(move |_, window, cx| {
@@ -145,17 +144,16 @@ pub fn confirm(
 
 pub(super) fn cancel_button() -> Button {
     Button::new("cancel")
-        .small()
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx))
 }
 
 pub(super) fn field(label: &'static str, input: AnyElement, cx: &App) -> Div {
     v_flex()
-        .gap(px(5.))
+        .gap(px(6.))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.5))
                 .font_medium()
                 .text_color(palette(cx).muted)
                 .child(label),
@@ -750,16 +748,15 @@ impl Render for ActionDialog {
         let (button, danger) = self.button();
 
         v_flex()
-            .gap(px(12.))
-            .text_size(px(12.5))
-            .line_height(px(19.))
+            .gap(px(16.))
+            .text_size(px(13.5))
+            .line_height(px(21.))
             .when(self.asks_for_name(), |view| {
                 view.child(
                     field(
                         "Name",
                         Input::new(&self.name)
                             .id("name")
-                            .small()
                             .aria_label("Name")
                             .into_any_element(),
                         cx,
@@ -782,7 +779,6 @@ impl Render for ActionDialog {
                     label,
                     Select::new(&self.select)
                         .id("choice")
-                        .small()
                         .accessibility_label(label)
                         .into_any_element(),
                     cx,
@@ -793,7 +789,6 @@ impl Render for ActionDialog {
                     "Message (leave empty for a plain tag)",
                     Input::new(&self.message)
                         .id("message")
-                        .small()
                         .aria_label("Message")
                         .into_any_element(),
                     cx,
@@ -843,9 +838,9 @@ impl Render for ActionDialog {
                         .role(Role::List)
                         .aria_label(lines.join("\n"))
                         .test_support()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(5.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(6.))
                         .border_1()
                         .border_color(palette.line)
                         .children(lines.into_iter().map(|line| div().truncate().child(line))),
@@ -854,12 +849,12 @@ impl Render for ActionDialog {
             .when_some(self.command(), |view, command| {
                 view.child(
                     labelled("dialog-command", command)
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(5.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(6.))
                         .bg(palette.raised)
                         .font_family(MONO)
-                        .text_size(px(12.)),
+                        .text_size(px(13.)),
                 )
             })
             .when_some(self.hint(), |view, hint| {
@@ -868,11 +863,10 @@ impl Render for ActionDialog {
             .child(
                 h_flex()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(cancel_button())
                     .child(
                         Button::new("submit")
-                            .small()
                             .label(button)
                             .map(|button| match danger {
                                 true => button.danger(),

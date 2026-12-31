@@ -132,13 +132,11 @@ impl MainWindow {
         let state = self.state.read(cx);
         let button = match state.busy.is_some() {
             true => Button::new("stop")
-                .small()
                 .label("Stop")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.update(cx, |state, _| state.stop());
                 })),
             false => Button::new("run")
-                .small()
                 .label("Run")
                 .child(Kbd::label("↵"))
                 .on_click(cx.listener(|this, _, window, cx| this.submit_command(window, cx))),
@@ -156,7 +154,7 @@ impl MainWindow {
                         .appearance(false)
                         .h_full()
                         .font_family(MONO)
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .text_color(palette.muted),
                 ),
             )
@@ -167,8 +165,8 @@ impl MainWindow {
                         .role(Role::Alert)
                         .aria_label(problem)
                         .test_support()
-                        .px(px(12.))
-                        .py(px(5.))
+                        .px(px(16.))
+                        .py(px(7.))
                         .text_color(palette.danger)
                         .child(problem),
                 )
@@ -183,10 +181,10 @@ impl MainWindow {
                         this.recall(false, window, cx);
                     }))
                     .flex_none()
-                    .h(px(38.))
-                    .pl(px(12.))
-                    .pr(px(8.))
-                    .gap(px(8.))
+                    .h(px(46.))
+                    .pl(px(16.))
+                    .pr(px(10.))
+                    .gap(px(10.))
                     .bg(palette.background)
                     .border_t_1()
                     .border_color(palette.line)
@@ -203,10 +201,9 @@ impl MainWindow {
                                 .id("command")
                                 .aria_label("Git command")
                                 .appearance(false)
-                                .small()
                                 .px_0()
                                 .font_family(MONO)
-                                .text_size(px(12.5)),
+                                .text_size(px(13.5)),
                         ),
                     )
                     .child(button),

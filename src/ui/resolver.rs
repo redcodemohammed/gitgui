@@ -574,7 +574,7 @@ impl Resolver {
         h_flex()
             .flex_1()
             .min_w_0()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(icon(
                 match kind {
                     OperationKind::Rebase => IconName::GitPullRequestArrow,
@@ -586,7 +586,7 @@ impl Resolver {
                 div()
                     .flex_none()
                     .font_semibold()
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .child(title),
             )
             .child(
@@ -604,7 +604,6 @@ impl Resolver {
             .when(skip, |bar| {
                 bar.child(
                     Button::new("skip")
-                        .small()
                         .label("Skip this commit")
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| this.skip(window, cx))),
@@ -613,14 +612,12 @@ impl Resolver {
             .when(kind != OperationKind::Other, |bar| {
                 bar.child(
                     Button::new("abort")
-                        .small()
                         .label(format!("Abort {}", name(kind)))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| this.abort(window, cx))),
                 )
                 .child(
                     Button::new("continue")
-                        .small()
                         .primary()
                         .label("Continue")
                         .disabled(busy || waiting)
@@ -649,10 +646,10 @@ impl Resolver {
                 .aria_label(format!("{path}, {status}"))
                 .aria_selected(current)
                 .test_support()
-                .min_h(px(40.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(5.))
+                .min_h(px(48.))
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(px(6.))
                 .map(|row| match current {
                     true => row.bg(palette.selected),
                     false => row.hover(|row| row.bg(palette.raised)),
@@ -665,7 +662,7 @@ impl Resolver {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .line_height(px(16.))
+                        .line_height(px(18.))
                         .child(
                             div()
                                 .truncate()
@@ -675,7 +672,7 @@ impl Resolver {
                         .children(folder.filter(|it| !it.is_empty()).map(|folder| {
                             div()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(palette.muted)
                                 .child(folder)
                         })),
@@ -683,7 +680,7 @@ impl Resolver {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(match done {
                             true => palette.passed,
                             false => palette.warning,
@@ -698,15 +695,15 @@ impl Resolver {
         let rows: Vec<_> = rows.collect();
         v_flex()
             .flex_none()
-            .w(px(270.))
+            .w(px(300.))
             .bg(palette.panel)
             .border_r_1()
             .border_color(palette.line)
             .child(
                 h_flex()
-                    .h(px(30.))
-                    .px(px(16.))
-                    .text_size(px(11.))
+                    .h(px(38.))
+                    .px(px(20.))
+                    .text_size(px(12.))
                     .text_color(palette.muted)
                     .child(div().flex_1().font_semibold().child("Conflicted files"))
                     .child(format!("{resolved} of {} resolved", rows.len())),
@@ -715,8 +712,8 @@ impl Resolver {
                 div().flex_1().min_h_0().child(
                     v_flex()
                         .size_full()
-                        .px(px(8.))
-                        .gap(px(2.))
+                        .px(px(10.))
+                        .gap(px(3.))
                         .children(rows)
                         .overflow_y_scrollbar(),
                 ),
@@ -757,7 +754,6 @@ impl Resolver {
         let button = |id: &'static str, label, choice| {
             let on = resolved && chosen == Some(choice);
             Button::new(SharedString::from(format!("{id}:{ix}")))
-                .small()
                 .label(label)
                 .when(on, |button| button.primary().icon(IconName::Check))
                 .disabled(busy)
@@ -785,10 +781,10 @@ impl Resolver {
                 .min_w_0()
                 .child(
                     h_flex()
-                        .h(px(34.))
-                        .pl(px(12.))
-                        .pr(px(6.))
-                        .gap(px(8.))
+                        .h(px(40.))
+                        .pl(px(16.))
+                        .pr(px(8.))
+                        .gap(px(10.))
                         .border_b_1()
                         .border_color(palette.line)
                         .child(div().text_color(palette.muted).child(label))
@@ -804,8 +800,8 @@ impl Resolver {
                 )
                 .child(match content.is_empty() {
                     true => div()
-                        .px(px(12.))
-                        .py(px(8.))
+                        .px(px(16.))
+                        .py(px(10.))
                         .text_color(palette.muted)
                         .child("These lines don't exist on this side.")
                         .into_any_element(),
@@ -814,11 +810,11 @@ impl Resolver {
                         .bg(tint)
                         .max_h(px(200.))
                         .overflow_scroll()
-                        .px(px(12.))
-                        .py(px(6.))
+                        .px(px(16.))
+                        .py(px(8.))
                         .font_family(MONO)
-                        .text_size(px(12.))
-                        .line_height(px(19.))
+                        .text_size(px(13.))
+                        .line_height(px(21.))
                         .whitespace_nowrap()
                         .child(shown)
                         .into_any_element(),
@@ -852,10 +848,10 @@ impl Resolver {
                     .aria_label(format!("{title}, {status}"))
                     .aria_selected(ix == self.block)
                     .test_support()
-                    .h(px(32.))
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .gap(px(8.))
+                    .h(px(40.))
+                    .pl(px(12.))
+                    .pr(px(8.))
+                    .gap(px(10.))
                     .bg(palette.panel)
                     .border_b_1()
                     .border_color(palette.line)
@@ -865,7 +861,7 @@ impl Resolver {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(match resolved {
                                 true => palette.passed,
                                 false => palette.warning,
@@ -908,10 +904,10 @@ impl Resolver {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(px(34.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .gap(px(8.))
+                    .h(px(40.))
+                    .pl(px(16.))
+                    .pr(px(8.))
+                    .gap(px(10.))
                     .bg(palette.panel)
                     .border_b_1()
                     .border_color(palette.line)
@@ -919,13 +915,12 @@ impl Resolver {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(palette.muted)
                             .child(note),
                     )
                     .child(
                         Button::new("mark-resolved")
-                            .small()
                             .primary()
                             .label(match file.resolved {
                                 true => "Save changes",
@@ -942,9 +937,9 @@ impl Resolver {
                     .aria_label("This file changed on disk while you were editing it.")
                     .test_support()
                     .flex_none()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .gap(px(10.))
                     .bg(palette.raised)
                     .border_b_1()
                     .border_color(palette.line)
@@ -956,7 +951,6 @@ impl Resolver {
                     )
                     .child(
                         Button::new("keep-mine")
-                            .small()
                             .label("Keep my edits")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.settle(true, window, cx);
@@ -964,7 +958,6 @@ impl Resolver {
                     )
                     .child(
                         Button::new("use-disk")
-                            .small()
                             .label("Use the file on disk")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.settle(false, window, cx);
@@ -979,7 +972,7 @@ impl Resolver {
                         .disabled(busy)
                         .h_full()
                         .font_family(MONO)
-                        .text_size(px(12.)),
+                        .text_size(px(13.)),
                 ),
             )
             .into_any_element()
@@ -1029,8 +1022,8 @@ impl Resolver {
                 ),
             };
         v_flex()
-            .p(px(16.))
-            .gap(px(12.))
+            .p(px(20.))
+            .gap(px(16.))
             .child(
                 div()
                     .id("about-file")
@@ -1040,19 +1033,16 @@ impl Resolver {
                     .text_color(palette.muted)
                     .child(about),
             )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .children(choices.into_iter().map(|(id, label, choice)| {
-                        Button::new(id)
-                            .small()
-                            .label(label)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.keep(choice, window, cx);
-                            }))
-                    })),
-            )
+            .child(h_flex().gap(px(10.)).children(choices.into_iter().map(
+                |(id, label, choice)| {
+                    Button::new(id)
+                        .label(label)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.keep(choice, window, cx);
+                        }))
+                },
+            )))
     }
 
     fn file_view(&self, file: &File, operation: &Operation, cx: &mut Context<Self>) -> AnyElement {
@@ -1063,17 +1053,16 @@ impl Resolver {
         let step = |id: &'static str, label, key, forward: bool| {
             Button::new(id)
                 .ghost()
-                .small()
                 .label(label)
                 .child(Kbd::label(key))
                 .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
         };
         let bar = h_flex()
             .flex_none()
-            .h(px(36.))
-            .pl(px(12.))
-            .pr(px(8.))
-            .gap(px(8.))
+            .h(px(44.))
+            .pl(px(16.))
+            .pr(px(10.))
+            .gap(px(10.))
             .border_b_1()
             .border_color(palette.line)
             .child(
@@ -1082,7 +1071,7 @@ impl Resolver {
                     .min_w_0()
                     .truncate()
                     .font_family(MONO)
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .child(file.conflict.path.display().to_string()),
             )
             .when(count > 1, |bar| {
@@ -1146,7 +1135,7 @@ impl Render for Resolver {
         let main = match (self.files.get(self.current), operation) {
             (Some(file), Some(operation)) => self.file_view(file, operation, cx),
             _ => div()
-                .p(px(16.))
+                .p(px(20.))
                 .text_color(palette.muted)
                 .child("There are no conflicts left. Continue to finish, or use the command box.")
                 .into_any_element(),

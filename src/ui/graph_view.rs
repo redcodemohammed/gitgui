@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::gitea::{checks_icon, checks_text};
-use super::theme::{MONO, Palette, age, icon, now, palette};
+use super::theme::{MONO, Palette, age, icon, narrow, now, palette};
 use super::window::{MainWindow, short};
 use crate::app::{Label, Selection, Snapshot};
 use crate::graph::{self, ROW, Segment};
@@ -24,7 +24,7 @@ const LABELS: usize = 3;
 #[derive(Clone, Copy)]
 struct Columns {
     graph: Pixels,
-    author: bool,
+    facts: bool,
     checks: bool,
 }
 
@@ -35,28 +35,28 @@ impl MainWindow {
         let snapshot = snapshot.expect("a repository is open");
         let column = Columns {
             graph: graph_width(&snapshot),
-            // The details panel shows the author too.
-            author: window.viewport_size().width >= px(1200.),
+            // The details panel shows these too.
+            facts: !narrow(window),
             checks: self.state.read(cx).gitea.is_some(),
         };
         let head = |text: &'static str| {
             div()
                 .flex_none()
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .font_medium()
                 .text_color(palette.faint)
                 .child(text)
         };
         let header = h_flex()
             .flex_none()
-            .h(px(25.))
-            .pr(px(12.))
-            .gap(px(12.))
+            .h(px(32.))
+            .pr(px(16.))
+            .gap(px(16.))
             .border_b_1()
             .border_color(palette.line)
-            .child(head("Graph").w(column.graph).pl(px(6.)))
+            .child(head("Graph").w(column.graph).pl(px(8.)))
             .child(head("Description").flex_1())
-            .when(column.author, |row| row.child(head("Author").w(px(120.))))
+            .when(column.facts, |row| row.child(head("Author").w(px(130.))))
             .when(column.checks, |row| {
                 row.child(
                     head("CI")
@@ -64,11 +64,11 @@ impl MainWindow {
                         .role(Role::ColumnHeader)
                         .aria_label("CI")
                         .test_support()
-                        .w(px(20.)),
+                        .w(px(22.)),
                 )
             })
-            .child(head("Commit").w(px(64.)))
-            .child(head("Age").w(px(36.)).text_right());
+            .when(column.facts, |row| row.child(head("Commit").w(px(72.))))
+            .child(head("Age").w(px(42.)).text_right());
 
         let body = if snapshot.log.commits.is_empty() {
             v_flex()
@@ -79,7 +79,7 @@ impl MainWindow {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
+                .gap(px(5.))
                 .child(div().font_medium().child("No commits yet"))
                 .child(
                     div()
@@ -174,8 +174,8 @@ impl MainWindow {
             .test_support()
             .h(px(ROW))
             .w_full()
-            .pr(px(12.))
-            .gap(px(12.))
+            .pr(px(16.))
+            .gap(px(16.))
             .border_b_1()
             .border_color(palette.row_line)
             .when(selected, |row| row.bg(palette.selected))
@@ -185,14 +185,14 @@ impl MainWindow {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .overflow_hidden()
                     .children(labels.iter().take(LABELS).map(|label| chip(label, palette)))
                     .when(labels.len() > LABELS, |cell| {
                         cell.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(palette.muted)
                                 .child(format!("+{}", labels.len() - LABELS)),
                         )
@@ -206,21 +206,23 @@ impl MainWindow {
                             .child(commit.subject.clone()),
                     ),
             )
-            .when(column.author, |row| {
-                row.child(cell().w(px(120.)).child(commit.author.clone()))
+            .when(column.facts, |row| {
+                row.child(cell().w(px(130.)).child(commit.author.clone()))
             })
             .when(column.checks, |row| {
                 let mark = checks.map(|checks| checks_icon(checks, cx));
-                row.child(cell().w(px(20.)).children(mark))
+                row.child(cell().w(px(22.)).children(mark))
             })
-            .child(
-                cell()
-                    .w(px(64.))
-                    .font_family(MONO)
-                    .text_size(px(11.5))
-                    .child(short(&commit.sha).to_string()),
-            )
-            .child(cell().w(px(36.)).text_right().child(age(now - commit.time)))
+            .when(column.facts, |row| {
+                row.child(
+                    cell()
+                        .w(px(72.))
+                        .font_family(MONO)
+                        .text_size(px(12.5))
+                        .child(short(&commit.sha).to_string()),
+                )
+            })
+            .child(cell().w(px(42.)).text_right().child(age(now - commit.time)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select(Selection::Commit(sha.clone()), cx);
             }))
@@ -230,7 +232,7 @@ impl MainWindow {
 
 /// The column fits its lines up to a limit, then cuts them off.
 fn graph_width(snapshot: &Snapshot) -> Pixels {
-    px(graph::x(snapshot.layout.width).clamp(84., 240.))
+    px(graph::x(snapshot.layout.width).clamp(92., 270.))
 }
 
 fn chip(label: &Label, palette: &Palette) -> impl IntoElement {
@@ -244,19 +246,19 @@ fn chip(label: &Label, palette: &Palette) -> impl IntoElement {
     let text = colors.map_or(palette.muted, |(_, text)| text);
     h_flex()
         .flex_none()
-        .max_w(px(220.))
-        .h(px(18.))
-        .px(px(6.))
-        .gap(px(4.))
-        .rounded(px(4.))
-        .text_size(px(11.))
+        .max_w(px(240.))
+        .h(px(22.))
+        .px(px(8.))
+        .gap(px(5.))
+        .rounded(px(5.))
+        .text_size(px(12.))
         .font_medium()
         .text_color(text)
         .map(|chip| match colors {
             Some((background, _)) => chip.bg(background),
             None => chip.border_1().border_color(palette.line),
         })
-        .child(icon(name, text).size(px(11.)))
+        .child(icon(name, text).size(px(12.)))
         .child(div().min_w_0().truncate().child(label.text().to_string()))
 }
 
@@ -359,7 +361,7 @@ fn paint(
         let lane = layout.lanes[row];
         let color = palette.lanes[graph::lane_color(lane)];
         let is_selected = selected == Some(row);
-        let radius = px(if is_selected { 5. } else { 4. });
+        let radius = px(if is_selected { 6. } else { 5. });
         let center = at(graph::Point {
             x: graph::x(lane),
             y: graph::y(row),

@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use crate::git::Commit;
 
 /// Height of a row in pixels.
-pub const ROW: f32 = 27.0;
-const LANE: f32 = 16.0;
-const LEFT: f32 = 12.0;
-const BEND: f32 = 44.0;
+pub const ROW: f32 = 34.0;
+const LANE: f32 = 18.0;
+const LEFT: f32 = 16.0;
+const BEND: f32 = 54.0;
 /// Closest a line may come to a commit it doesn't belong to.
 const CLEAR: f32 = 7.0;
 const COLORS: usize = 5;

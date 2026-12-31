@@ -4,14 +4,19 @@ use std::borrow::Cow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Theme, button::Button, button::ButtonVariants, *};
+use gpui_kit::component::{Icon, Theme, button::Button, button::ButtonVariants};
 use gpui_kit::*;
 use jiff::{Timestamp, tz::TimeZone};
 
 pub const SANS: &str = "Inter";
 pub const MONO: &str = "JetBrains Mono";
 /// Height of a row in the side lists.
-pub const ITEM: Pixels = px(26.);
+/// Below this width the graph needs the room more than its neighbours do.
+pub fn narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(1200.)
+}
+
+pub const ITEM: Pixels = px(32.);
 
 pub struct Palette {
     pub background: Rgba,
@@ -128,10 +133,10 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
     let palette = palette(cx);
     Theme::update(cx, |theme| {
         theme.font_family = SANS.into();
-        theme.font_size = px(12.5);
+        theme.font_size = px(13.5);
         theme.mono_font_family = MONO.into();
-        theme.mono_font_size = px(12.5);
-        theme.radius = px(5.);
+        theme.mono_font_size = px(13.5);
+        theme.radius = px(6.);
         theme.radius_lg = px(8.);
         let editor = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
         editor.editor_background = Some(palette.background.into());
@@ -206,12 +211,12 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
 }
 
 pub fn icon(name: IconName, color: Rgba) -> Icon {
-    Icon::new(name).size(px(13.)).text_color(color)
+    Icon::new(name).size(px(15.)).text_color(color)
 }
 
 /// A quiet button for the top bar and small corners.
 pub fn ghost(id: impl Into<ElementId>, name: IconName, label: &'static str) -> Button {
-    Button::new(id).ghost().small().icon(name).label(label)
+    Button::new(id).ghost().icon(name).label(label)
 }
 
 /// How long ago, in as few letters as possible.

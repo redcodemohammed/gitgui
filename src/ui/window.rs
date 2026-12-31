@@ -299,18 +299,17 @@ impl MainWindow {
         let menu = self.repository_menu(cx);
         h_flex()
             .flex_none()
-            .h(px(42.))
-            .px(px(10.))
-            .gap(px(6.))
+            .h(px(50.))
+            .px(px(12.))
+            .gap(px(8.))
             .bg(palette.panel)
             .border_b_1()
             .border_color(palette.line)
             .child(
                 Button::new("repository")
                     .ghost()
-                    .small()
                     .accessibility_label(format!("Repository {name}"))
-                    .child(div().font_semibold().text_size(px(13.)).child(name))
+                    .child(div().font_semibold().text_size(px(14.)).child(name))
                     .child(icon(IconName::ChevronDown, palette.muted))
                     .dropdown_menu(menu),
             )
@@ -343,13 +342,12 @@ impl MainWindow {
         let this = cx.entity();
         Button::new("head")
             .ghost()
-            .small()
             .accessibility_label(head.clone())
             .disabled(blocked)
             .child(icon(IconName::GitBranch, palette.accent))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(13.5))
                     .text_color(palette.text)
                     .child(head),
             )
@@ -385,15 +383,15 @@ impl MainWindow {
                 .test_support()
                 .flex_none()
                 .items_start()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(8.))
+                .gap(px(10.))
+                .px(px(16.))
+                .py(px(10.))
                 .bg(palette.raised)
                 .border_b_1()
                 .border_color(palette.line)
                 .child(
                     div()
-                        .pt(px(3.))
+                        .pt(px(4.))
                         .child(icon(IconName::TriangleAlert, palette.danger)),
                 )
                 .child(
@@ -403,12 +401,11 @@ impl MainWindow {
                         .min_w_0()
                         .max_h(px(160.))
                         .overflow_y_scroll()
-                        .line_height(px(19.))
+                        .line_height(px(21.))
                         .child(problem.message),
                 )
                 .children(problem.forget.map(|path| {
                     Button::new("forget")
-                        .small()
                         .label("Remove from recent")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.state.update(cx, |state, cx| state.forget(&path, cx));
@@ -417,7 +414,6 @@ impl MainWindow {
                 .child(
                     Button::new("dismiss")
                         .ghost()
-                        .small()
                         .icon(IconName::X)
                         .accessibility_label("Dismiss")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -434,7 +430,6 @@ impl MainWindow {
             let label = short_path(&path);
             Button::new(("recent", ix))
                 .ghost()
-                .small()
                 .icon(IconName::Folder)
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -447,17 +442,16 @@ impl MainWindow {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(14.))
+            .gap(px(18.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(px(16.))
                     .font_semibold()
                     .child("Open a git repository"),
             )
             .child(
                 Button::new("open-folder")
                     .primary()
-                    .small()
                     .icon(IconName::FolderOpen)
                     .label("Open folder")
                     .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
@@ -466,11 +460,11 @@ impl MainWindow {
                 view.child(
                     v_flex()
                         .items_start()
-                        .gap(px(2.))
+                        .gap(px(3.))
                         .child(
                             div()
-                                .px(px(8.))
-                                .text_size(px(11.))
+                                .px(px(10.))
+                                .text_size(px(12.))
                                 .font_semibold()
                                 .text_color(palette.muted)
                                 .child("Recent"),
@@ -487,13 +481,13 @@ impl MainWindow {
         let busy = state.busy.clone();
         h_flex()
             .flex_none()
-            .h(px(24.))
-            .px(px(12.))
-            .gap(px(14.))
+            .h(px(30.))
+            .px(px(16.))
+            .gap(px(18.))
             .bg(palette.panel)
             .border_t_1()
             .border_color(palette.line)
-            .text_size(px(11.))
+            .text_size(px(12.))
             .text_color(palette.muted)
             .children(snapshot.as_deref().map(changes_text))
             .children(snapshot.as_ref().and_then(|now| {
@@ -510,7 +504,7 @@ impl MainWindow {
                     .role(Role::Status)
                     .aria_label(label.clone())
                     .test_support()
-                    .gap(px(5.))
+                    .gap(px(6.))
                     .text_color(palette.text)
                     .child(icon(IconName::Loader, palette.accent))
                     .child(label)
@@ -567,7 +561,7 @@ impl Render for MainWindow {
             .size_full()
             .bg(palette.background)
             .text_color(palette.text)
-            .text_size(px(12.5))
+            .text_size(px(13.5))
             .font_family(theme::SANS)
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.state.update(cx, |state, cx| state.refresh(cx));
@@ -628,7 +622,7 @@ impl Render for MainWindow {
                 .flex_1()
                 .min_h_0()
                 .items_stretch()
-                .child(self.sidebar(cx))
+                .child(self.sidebar(window, cx))
                 .child(
                     v_flex().flex_1().min_w_0().child(
                         v_resizable("centre")
@@ -639,13 +633,13 @@ impl Render for MainWindow {
                             )
                             .child(
                                 resizable_panel()
-                                    .size(px(170.))
+                                    .size(px(190.))
                                     .size_range(px(72.)..px(900.))
                                     .child(self.command_panel(cx)),
                             ),
                     ),
                 )
-                .child(self.inspector(cx)),
+                .child(self.inspector(window, cx)),
         )
         .child(self.status_bar(cx))
     }

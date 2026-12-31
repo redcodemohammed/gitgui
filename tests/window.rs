@@ -162,7 +162,7 @@ fn loads_older_commits_near_the_end(cx: &mut TestAppContext) {
     assert_eq!(count(cx), 1000);
     ui.with(cx, |window, cx| {
         use gpui_kit::test::TestWindowExt;
-        let far = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-25_000.));
+        let far = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-32_000.));
         window.scroll("graph", gpui_kit::ScrollDelta::Pixels(far), cx);
     });
     ui.settle(cx);
@@ -228,4 +228,18 @@ fn older_commits_load_after_changing_repositories_midway(cx: &mut TestAppContext
     ui.state.update(cx, |state, cx| state.load_more(cx));
     ui.settle(cx);
     assert_eq!(commits(cx), 1200);
+}
+
+#[gpui_kit::test]
+fn a_narrow_window_leaves_room_for_the_graph(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size, test::TestWindowExt};
+    let repo = TestRepo::new();
+    repo.commit("a", "1", "one");
+    let ui = Ui::open(cx, &repo);
+    let width =
+        |cx: &mut TestAppContext| ui.with(cx, |window, _| window.find("graph").bounds().size.width);
+    assert_eq!(width(cx), px(1440. - 310. - 320.));
+    cx.simulate_window_resize(ui.handle.into(), size(px(960.), px(480.)));
+    ui.settle(cx);
+    assert_eq!(width(cx), px(960. - 250. - 270.));
 }

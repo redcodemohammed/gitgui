@@ -4,6 +4,20 @@ A small native Git GUI for Linux. It shows which branches exist, lets you create
 
 It uses the `git` you have installed, with your own settings, hooks and sign-in.
 
+## Install
+
+Download the AppImage from the repository's Releases page, then make it executable and start it. It is for 64-bit Intel and AMD computers with Ubuntu 22.04 or anything newer, and uses the git you have installed.
+
+```bash
+chmod +x gitgui-*-x86_64.AppImage
+```
+
+```bash
+./gitgui-*-x86_64.AppImage path/to/repository
+```
+
+If it says that FUSE is missing, start it with `--appimage-extract-and-run` before the path.
+
 ## Build and run
 
 You need git, Rust 1.100 or later, and these packages (Ubuntu names):
@@ -67,5 +81,19 @@ Pull requests and checks update when you refresh, fetch, push or return to the w
 ```bash
 cargo test
 ```
+
+## Releases
+
+GitHub checks the format, lint and tests on every push and pull request. To publish a release, set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, commit, and push a tag with the same version:
+
+```bash
+git tag v0.1.0
+```
+
+```bash
+git push origin v0.1.0
+```
+
+That builds the AppImage and publishes it as a release. To get an AppImage without a release, run the CI workflow by hand from the Actions tab. `packaging/appimage.sh` builds one on your own computer; it also needs `patchelf`, `curl` and `file`, and runs only on systems as new as yours.
 
 The fonts in `assets/fonts` have their own licences: Inter under the SIL Open Font License, JetBrains Mono under Apache 2.0.

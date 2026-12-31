@@ -53,8 +53,8 @@ impl PullMark {
         let palette = palette(cx);
         h_flex()
             .flex_none()
-            .gap(px(3.))
-            .text_size(px(11.))
+            .gap(px(4.))
+            .text_size(px(12.))
             .text_color(palette.muted)
             .children(self.checks.map(|it| checks_icon(it, cx)))
             .child(icon(IconName::GitPullRequest, palette.muted))
@@ -120,7 +120,7 @@ impl MainWindow {
                     Checks::Running => "Running on",
                 };
                 h_flex()
-                    .gap(px(5.))
+                    .gap(px(6.))
                     .child(checks_icon(checks, cx))
                     .child(format!("{text} {}", short(&pull.sha)))
             });
@@ -132,7 +132,7 @@ impl MainWindow {
                 .test_support()
                 .child(
                     h_flex()
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .child(icon(IconName::GitPullRequest, palette.accent))
                         .child(
                             div()
@@ -142,12 +142,12 @@ impl MainWindow {
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(palette.muted)
                                 .child("Open"),
                         ),
                 )
-                .child(div().line_height(px(18.)).child(pull.title.clone()))
+                .child(div().line_height(px(20.)).child(pull.title.clone()))
                 .child(
                     v_flex()
                         .child(fact("Into", div().child(pull.base.clone()), cx))
@@ -156,7 +156,6 @@ impl MainWindow {
                 .child(
                     h_flex().child(
                         Button::new(SharedString::from(format!("open-pull:{}", pull.number)))
-                            .small()
                             .icon(IconName::ExternalLink)
                             .label("Open in Gitea")
                             .disabled(url.is_empty())
@@ -200,13 +199,13 @@ impl MainWindow {
         Some(
             Button::new("gitea-status")
                 .ghost()
-                .xsmall()
+                .small()
                 .accessibility_label(text)
                 .when_some(more, |button, more| button.tooltip(more))
                 .child(
                     h_flex()
-                        .gap(px(5.))
-                        .text_size(px(11.))
+                        .gap(px(6.))
+                        .text_size(px(12.))
                         .font_normal()
                         .text_color(palette.muted)
                         .child(mark)
@@ -242,7 +241,7 @@ fn show<V: Render>(
         let submitted = view.clone();
         dialog
             .title(title.clone())
-            .w(px(440.))
+            .w(px(480.))
             .child(view.clone())
             .on_ok(move |_, window, cx| {
                 submitted.update(cx, |view, cx| submit(view, window, cx));
@@ -374,7 +373,6 @@ impl Render for ConnectDialog {
                 label,
                 Input::new(state)
                     .id(id)
-                    .small()
                     .aria_label(label)
                     .disabled(self.busy)
                     .into_any_element(),
@@ -382,9 +380,9 @@ impl Render for ConnectDialog {
             )
         };
         v_flex()
-            .gap(px(12.))
-            .text_size(px(12.5))
-            .line_height(px(19.))
+            .gap(px(16.))
+            .text_size(px(13.5))
+            .line_height(px(21.))
             .child(
                 input("address", "Server address", &self.address).when(open_to_all, |view| {
                     let text = "This address isn't encrypted. Your token could be read on the \
@@ -401,11 +399,10 @@ impl Render for ConnectDialog {
             .children(problem_text(&self.problem, cx))
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .when(self.connected, |row| {
                         row.child(
                             Button::new("disconnect")
-                                .small()
                                 .label("Disconnect")
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -419,7 +416,6 @@ impl Render for ConnectDialog {
                     .child(cancel_button())
                     .child(
                         Button::new("submit")
-                            .small()
                             .primary()
                             .label(if self.busy {
                                 "Connecting…"
@@ -737,12 +733,12 @@ impl Render for PullDialog {
             (false, false) => "Create pull request",
         };
         v_flex()
-            .gap(px(12.))
-            .text_size(px(12.5))
-            .line_height(px(19.))
+            .gap(px(16.))
+            .text_size(px(13.5))
+            .line_height(px(21.))
             .child(
                 h_flex()
-                    .gap(px(7.))
+                    .gap(px(9.))
                     .child(icon(IconName::GitBranch, palette.accent))
                     .child(div().min_w_0().truncate().font_medium().child(from))
                     .children(self.count.map(|count| {
@@ -755,7 +751,6 @@ impl Render for PullDialog {
                 "Merge into",
                 Select::new(&self.select)
                     .id("choice")
-                    .small()
                     .disabled(self.busy || self.bases.len() < 2)
                     .accessibility_label("Merge into")
                     .into_any_element(),
@@ -765,7 +760,6 @@ impl Render for PullDialog {
                 "Title",
                 Input::new(&self.title)
                     .id("title")
-                    .small()
                     .aria_label("Title")
                     .disabled(self.busy)
                     .into_any_element(),
@@ -774,7 +768,7 @@ impl Render for PullDialog {
             .child(field(
                 "Description",
                 Textarea::new(&self.body)
-                    .h(px(96.))
+                    .h(px(112.))
                     .aria_label("Description")
                     .disabled(self.busy)
                     .into_any_element(),
@@ -787,11 +781,10 @@ impl Render for PullDialog {
             .child(
                 h_flex()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(cancel_button())
                     .child(
                         Button::new("submit")
-                            .small()
                             .primary()
                             .icon(IconName::GitPullRequest)
                             .label(button)

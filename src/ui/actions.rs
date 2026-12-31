@@ -453,7 +453,7 @@ impl MainWindow {
         let palette = palette(cx);
         let groups = items(self.state.read(cx), selection);
         v_flex()
-            .mx(px(-8.))
+            .mx(px(-10.))
             .children(groups.into_iter().flatten().map(|item| {
                 let color = match item.danger {
                     true => palette.danger,
@@ -462,19 +462,18 @@ impl MainWindow {
                 let act = item.act;
                 Button::new(item.id)
                     .ghost()
-                    .small()
-                    .h(px(28.))
+                    .h(px(32.))
                     .w_full()
-                    .px(px(8.))
+                    .px(px(10.))
                     .accessibility_label(item.label.clone())
                     .disabled(item.blocked.is_some())
                     .when_some(item.blocked, |button, why| button.tooltip(why))
                     .child(
                         h_flex()
                             .w_full()
-                            .gap(px(8.))
+                            .gap(px(10.))
                             .font_normal()
-                            .text_size(px(12.5))
+                            .text_size(px(13.5))
                             .when(item.blocked.is_none(), |row| row.text_color(color))
                             .child(icon(
                                 item.icon,
@@ -526,7 +525,6 @@ impl MainWindow {
             (false, _) => "Publish".to_string(),
         };
         let push = Button::new("push")
-            .small()
             .icon(IconName::ArrowUp)
             .label(push_label)
             .map(
@@ -558,7 +556,7 @@ impl MainWindow {
             });
 
         h_flex()
-            .gap(px(4.))
+            .gap(px(5.))
             .child(
                 ghost("refresh", IconName::RefreshCw, "Refresh")
                     .disabled(busy)

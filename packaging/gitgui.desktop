@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=gitgui
+GenericName=Git client
+Comment=See and manage Git branches, tags and history
+Exec=gitgui %f
+Icon=gitgui
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;branch;tag;merge;rebase;
+StartupWMClass=gitgui
